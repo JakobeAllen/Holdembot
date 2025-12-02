@@ -1,4 +1,3 @@
-# Poker bot test server
 import asyncio
 import websockets
 import json
@@ -16,11 +15,9 @@ class PokerTestServer:
         }
 
     def deal_cards(self, count=2, strong=False):
-        """Deal 'count' cards. If strong=True, deal strong starting hand (e.g., AK, AA, KK)."""
         ranks = ['2', '3', '4', '5', '6', '7', '8', '9', 'T', 'J', 'Q', 'K', 'A']
         suits = ['h', 'd', 'c', 's']
         if strong:
-            # Return AK suited or AA/KK
             strong_hands = [ ['A', 'K'], ['A', 'A'], ['K', 'K'] ]
             hand = random.choice(strong_hands)
             cards = [ (hand[0], random.choice(suits)), (hand[1], random.choice(suits)) ]
@@ -65,8 +62,6 @@ class PokerTestServer:
                 del self.clients[client_id]
     
     async def simulate_game(self, websocket, client_id, player_name):
-        """Simulate poker hands with official rules"""
-        # Official rules: 1000 starting chips
         player_chips = 1000
         opp1_chips = 1000
         opp2_chips = 1000
@@ -75,7 +70,6 @@ class PokerTestServer:
             print(f"\nHand #{hand_num}")
             print(f"\n🃏 Starting hand #{hand_num}")
             
-            # Check if anyone is below 10 chips (official rule: auto-disconnect)
             if player_chips < 10:
                 print(f"❌ {player_name} has {player_chips} chips (below 10) - disconnecting")
                 break
@@ -86,24 +80,19 @@ class PokerTestServer:
                 print(f"❌ Opponent2 has {opp2_chips} chips (below 10) - removing from game")
                 break
             
-            # Deal random cards to everyone (realistic competition)
             hole_cards = self.deal_cards(2, strong=False)
             opp1_cards = self.deal_cards(2)
             opp2_cards = self.deal_cards(2)
             
-            # Official rules: Big blind = 10, Small blind = 5
-            # Position 0 (dealer), Position 1 (small blind), Position 2 (big blind)
             small_blind = 5
             big_blind = 10
             
-            # Deduct blinds
-            opp1_chips -= small_blind  # Small blind
-            opp2_chips -= big_blind    # Big blind
+            opp1_chips -= small_blind
+            opp2_chips -= big_blind
             pot = small_blind + big_blind
             
             print(f"💰 Blinds posted: SB={small_blind}, BB={big_blind}, Pot={pot}")
 
-            # Send game state - preflop
             await websocket.send(json.dumps({
                 'type': 'state',
                 'hand': hand_num,
@@ -120,7 +109,6 @@ class PokerTestServer:
                 ]
             }))
 
-            # Wait for bot action (official rule: 10 second timeout)
             try:
                 action_msg = await asyncio.wait_for(websocket.recv(), timeout=10.0)
                 action = json.loads(action_msg)
@@ -128,10 +116,8 @@ class PokerTestServer:
                 bot_action = action.get('action', 'fold')
                 bot_amount = action.get('amount', 0)
                 
-                # Update chips based on action
                 if bot_action == 'fold':
                     print("Bot folded, opponents win pot")
-                    # Split pot between remaining players
                     opp1_chips += pot // 2
                     opp2_chips += pot // 2
                     continue
@@ -141,24 +127,20 @@ class PokerTestServer:
                     pot += call_amount
                     print(f"Bot calls ${call_amount}, pot now ${pot}")
                 elif bot_action == 'raise':
-                    # Official rule: all bets must be integers
                     raise_amount = int(bot_amount)
                     player_chips -= raise_amount
                     pot += raise_amount
                     print(f"Bot raises to ${raise_amount}, pot now ${pot}")
             except asyncio.TimeoutError:
-                # Official rule: timeout defaults to check/fold
                 print("⏱️ Bot timeout - defaulting to fold (official rule)")
                 opp1_chips += pot // 2
                 opp2_chips += pot // 2
                 continue
 
-            # Track which players are still in the hand
             players_in_hand = {player_name: True, 'Opponent1': True, 'Opponent2': True}
             
-            # Opponent personality types for varied play
             opponent_types = {
-                'Opponent1': random.choice(['TAG', 'LAG', 'Fish', 'Rock']),  # Randomize each hand
+                'Opponent1': random.choice(['TAG', 'LAG', 'Fish', 'Rock']),
                 'Opponent2': random.choice(['TAG', 'LAG', 'Fish', 'Rock'])
             }
             
@@ -172,7 +154,6 @@ class PokerTestServer:
                 """
                 ranks = [c[0] for c in cards]
                 
-                # Evaluate hand strength
                 premium = ranks.count('A') == 2 or ranks.count('K') == 2 or \
                           (ranks.count('Q') == 2) or \
                           ('A' in ranks and 'K' in ranks) or \
@@ -184,12 +165,9 @@ class PokerTestServer:
                 medium = ('A' in ranks) or ('K' in ranks) or \
                          ranks.count('T') == 2 or ranks.count('9') == 2
                 
-                # Position awareness (late position = more aggressive)
                 position_factor = 1.2 if position == 'late' else 1.0 if position == 'middle' else 0.8
                 
-                # Decision based on opponent type
                 if opponent_type == 'TAG':
-                    # Tight-Aggressive: only plays premium/strong hands, raises often
                     if premium:
                         return 'raise' if random.random() < 0.8 else 'call'
                     elif strong:
@@ -200,18 +178,16 @@ class PokerTestServer:
                         return 'fold'
                 
                 elif opponent_type == 'LAG':
-                    # Loose-Aggressive: plays many hands, raises and bluffs frequently
                     if premium or strong:
                         return 'raise'
                     elif medium:
                         return random.choice(['raise', 'call', 'call'])
-                    elif random.random() < 0.25 * position_factor:  # Bluff more in position
+                    elif random.random() < 0.25 * position_factor:
                         return 'raise'
                     else:
                         return random.choice(['call', 'fold', 'fold'])
                 
                 elif opponent_type == 'Fish':
-                    # Weak player: calls too much, rarely raises, poor decisions
                     if premium:
                         return random.choice(['raise', 'call', 'call'])
                     elif strong or medium:
@@ -219,8 +195,7 @@ class PokerTestServer:
                     else:
                         return 'call' if random.random() < 0.4 else 'fold'
                 
-                else:  # Rock
-                    # Tight-Passive: only plays premium hands, rarely raises
+                else:
                     if premium:
                         return random.choice(['call', 'call', 'raise'])
                     elif strong and random.random() < 0.2:
@@ -237,9 +212,6 @@ class PokerTestServer:
             print(f"Opponent1 ({opponent_types['Opponent1']}) preflop action: {opp1_action}")
             print(f"Opponent2 ({opponent_types['Opponent2']}) preflop action: {opp2_action}")
             
-            # await asyncio.sleep(0.5)  # Removed for speed
-            
-            # Deal flop
             flop = self.deal_cards(3)
             await websocket.send(json.dumps({
                 'type': 'state',
@@ -256,7 +228,6 @@ class PokerTestServer:
                     {'id': 'Opponent2', 'chips': opp2_chips, 'bet': 0, 'folded': False, 'position': 2, 'cards': opp2_cards}
                 ]
             }))
-            # Opponent actions on flop
             if players_in_hand['Opponent1']:
                 opp1_action = opponent_action(opp1_cards, 'FLOP', 'middle', opponent_types['Opponent1'])
                 if opp1_action == 'fold':
@@ -275,9 +246,6 @@ class PokerTestServer:
             except asyncio.TimeoutError:
                 print("⏱️ Bot took too long")
             
-            # await asyncio.sleep(0.5)  # Removed for speed
-            
-            # Deal turn
             turn = self.deal_cards(1)
             await websocket.send(json.dumps({
                 'type': 'state',
@@ -294,7 +262,6 @@ class PokerTestServer:
                     {'id': 'Opponent2', 'chips': opp2_chips, 'bet': 0, 'folded': False, 'position': 2, 'cards': opp2_cards}
                 ]
             }))
-            # Opponent actions on turn
             if players_in_hand['Opponent1']:
                 opp1_action = opponent_action(opp1_cards, 'TURN', 'middle', opponent_types['Opponent1'])
                 if opp1_action == 'fold':
@@ -313,9 +280,6 @@ class PokerTestServer:
             except asyncio.TimeoutError:
                 print("⏱️ Bot took too long")
             
-            # await asyncio.sleep(0.5)  # Removed for speed
-            
-            # Deal river
             river = self.deal_cards(1)
             await websocket.send(json.dumps({
                 'type': 'state',
@@ -332,7 +296,6 @@ class PokerTestServer:
                     {'id': 'Opponent2', 'chips': opp2_chips, 'bet': 0, 'folded': False, 'position': 2, 'cards': opp2_cards}
                 ]
             }))
-            # Opponent actions on river
             if players_in_hand['Opponent1']:
                 opp1_action = opponent_action(opp1_cards, 'RIVER', 'middle', opponent_types['Opponent1'])
                 if opp1_action == 'fold':
@@ -351,13 +314,9 @@ class PokerTestServer:
             except asyncio.TimeoutError:
                 print("⏱️ Bot took too long")
             
-            # await asyncio.sleep(0.5)  # Removed for speed
-            
-            # Showdown - Evaluate hands
             final_board = flop + turn + river
             print(f"🎴 Final board: {final_board}")
             
-            # Determine winner based on hand evaluation
             evaluator = HandEvaluator()
             active_players = []
             
@@ -376,13 +335,11 @@ class PokerTestServer:
                 active_players.append(('Opponent2', opp2_cards, opp2_strength['strength']))
                 print(f"🃏 Opponent2 cards: {opp2_cards} - Strength: {opp2_strength['strength']:.3f} ({opp2_strength['hand_type']})")
             
-            # Find winner (highest strength)
             if active_players:
                 winner_name, winner_cards, winner_strength = max(active_players, key=lambda x: x[2])
                 winner_hand_info = evaluator.evaluate_hand(winner_cards, final_board)
                 print(f"🏆 {winner_name} WINS ${pot}!")
                 
-                # Update chip counts - winner gets the pot
                 if winner_name == player_name:
                     player_chips += pot
                 elif winner_name == 'Opponent1':
@@ -390,7 +347,6 @@ class PokerTestServer:
                 elif winner_name == 'Opponent2':
                     opp2_chips += pot
             else:
-                # Everyone folded (shouldn't happen)
                 winner_name = player_name
                 winner_hand_info = {'hand_type': 'Default Win'}
                 player_chips += pot

@@ -4,9 +4,6 @@ import itertools
 import random
 
 class HandEvaluator:
-    # Poker hand evaluator
-    
-    # Hand rankings (higher is better)
     HAND_RANKS = {
         "royal_flush": 10,
         "straight_flush": 9,
@@ -20,49 +17,42 @@ class HandEvaluator:
         "high_card": 1
     }
     
-    # Card values
     CARD_VALUES = {
         '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9,
         'T': 10, 'J': 11, 'Q': 12, 'K': 13, 'A': 14
     }
     
-    # Preflop hand strength chart (Chen formula adapted)
     PREFLOP_STRENGTH = {
         'AA': 1.00, 'KK': 0.98, 'QQ': 0.96, 'JJ': 0.94, 'TT': 0.92,
         'AKs': 0.91, 'AQs': 0.89, 'AJs': 0.87, 'AKo': 0.86, 'ATs': 0.85,
         '99': 0.84, 'AQo': 0.83, 'KQs': 0.82, 'AJo': 0.81, '88': 0.80,
     }
     
-    # Position-based opening ranges (GTO approximation for 3-player games)
-    # Early Position (First to act) - Top 15% hands
     EARLY_POSITION_RANGE = {
-        'AA', 'KK', 'QQ', 'JJ', 'TT', '99',  # Premium/Strong pairs
-        'AKs', 'AKo', 'AQs', 'AQo', 'AJs',    # Strong aces
-        'KQs'                                  # Strong broadway suited
+        'AA', 'KK', 'QQ', 'JJ', 'TT', '99',
+        'AKs', 'AKo', 'AQs', 'AQo', 'AJs',
+        'KQs'
     }
     
-    # Middle Position (Second to act) - Top 25% hands
     MIDDLE_POSITION_RANGE = EARLY_POSITION_RANGE | {
-        '88', '77',                           # Medium pairs
-        'AJo', 'ATs', 'A9s',                  # Medium aces
-        'KJs', 'KQo', 'KTs',                  # Strong kings
-        'QJs', 'QTs',                         # Strong queens
-        'JTs'                                  # Strong jack
+        '88', '77',
+        'AJo', 'ATs', 'A9s',
+        'KJs', 'KQo', 'KTs',
+        'QJs', 'QTs',
+        'JTs'
     }
     
-    # Late Position (Button/Last to act) - Top 40% hands
     LATE_POSITION_RANGE = MIDDLE_POSITION_RANGE | {
-        '66', '55', '44', '33', '22',         # Small pairs (set mining)
-        'A8s', 'A7s', 'A6s', 'A5s', 'A4s', 'A3s', 'A2s',  # Suited aces
-        'ATo', 'A9o',                         # Weak aces offsuit
-        'K9s', 'Q9s', 'J9s', 'T9s',          # Medium suited connectors
-        'QJo', 'JTo',                         # Medium broadway offsuit
-        '98s', '87s', '76s', '65s'           # Suited connectors
+        '66', '55', '44', '33', '22',
+        'A8s', 'A7s', 'A6s', 'A5s', 'A4s', 'A3s', 'A2s',
+        'ATo', 'A9o',
+        'K9s', 'Q9s', 'J9s', 'T9s',
+        'QJo', 'JTo',
+        '98s', '87s', '76s', '65s'
     }
     
-    # Blind defense ranges (when facing a raise)
-    SMALL_BLIND_DEFENSE = MIDDLE_POSITION_RANGE  # Defend ~25%
-    BIG_BLIND_DEFENSE = LATE_POSITION_RANGE | {  # Defend wider ~45%
+    SMALL_BLIND_DEFENSE = MIDDLE_POSITION_RANGE
+    BIG_BLIND_DEFENSE = LATE_POSITION_RANGE | {
         'A8o', 'A7o', 'A6o', 'A5o',           # Any ace
         'K8s', 'Q8s', 'J8s', 'T8s',          # Suited connectors
         'KJo', 'K9o', 'Q9o',                  # Face cards
@@ -104,15 +94,12 @@ class HandEvaluator:
             return self.evaluate_preflop(normalized_hole)
     
     def evaluate_hand_strength(self, hole_cards: List[str], community_cards: List[str], phase: str, num_opponents: int = 2) -> Dict:
-        # Get hand strength with Monte Carlo simulation for postflop
-        
         if phase == "PREFLOP":
             return self.evaluate_preflop(hole_cards)
         else:
             return self.evaluate_postflop(hole_cards, community_cards, phase, num_opponents)
     
     def get_hand_notation(self, hole_cards: List[str]) -> str:
-        """Get standard poker hand notation (e.g., 'AKs', 'QJo', '99')"""
         if len(hole_cards) != 2:
             return "unknown"
         
@@ -204,7 +191,6 @@ class HandEvaluator:
             return 0.85 + (0.30 * position_ratio)
     
     def evaluate_preflop(self, hole_cards: List[str]) -> Dict:
-        # Preflop strength
         if len(hole_cards) != 2:
             return {"strength": 0.0, "hand_type": "unknown", "confidence": 0.0}
         
@@ -212,7 +198,6 @@ class HandEvaluator:
         rank1, suit1 = self.parse_card(card1)
         rank2, suit2 = self.parse_card(card2)
         
-        # Normalize to standard notation
         val1 = self.CARD_VALUES[rank1]
         val2 = self.CARD_VALUES[rank2]
         
@@ -229,10 +214,8 @@ class HandEvaluator:
         else:
             hand_notation = f"{rank1}{rank2}{suited}"
         
-        # Look up preflop strength
         base_strength = self.PREFLOP_STRENGTH.get(hand_notation, self.calculate_preflop_strength(val1, val2, suited == 's'))
         
-        # Classify hand type
         if val1 == val2:
             if val1 >= 13:
                 hand_type = "premium_pair"
@@ -257,31 +240,26 @@ class HandEvaluator:
         }
     
     def calculate_preflop_strength(self, val1: int, val2: int, suited: bool) -> float:
-        """Calculate preflop strength using modified Chen formula"""
         high_card = max(val1, val2)
         low_card = min(val1, val2)
         
-        # Base score from high card
-        if high_card == 14:  # Ace
+        if high_card == 14:
             score = 10
-        elif high_card == 13:  # King
+        elif high_card == 13:
             score = 8
-        elif high_card == 12:  # Queen
+        elif high_card == 12:
             score = 7
-        elif high_card == 11:  # Jack
+        elif high_card == 11:
             score = 6
         else:
             score = max(high_card - 9, 0)
         
-        # Pair bonus
         if val1 == val2:
             score = max(score * 2, 10)
         
-        # Suited bonus
         if suited:
             score += 2
         
-        # Gap penalty
         gap = high_card - low_card - 1
         if gap == 1:
             score -= 1
@@ -292,38 +270,28 @@ class HandEvaluator:
         elif gap >= 4:
             score -= 5
         
-        # Straight bonus
-        if gap == 0:  # Connector
+        if gap == 0:
             score += 1
         
-        # Normalize to 0-1 range
         return min(max(score / 20.0, 0.0), 1.0)
     
     def evaluate_postflop(self, hole_cards: List[str], community_cards: List[str], phase: str, num_opponents: int = 2) -> Dict:
-        """Evaluate hand strength after the flop with Monte Carlo simulation"""
         all_cards = hole_cards + community_cards
         
         if len(all_cards) < 5:
-            # Can't make a full hand yet
             return {"strength": 0.3, "hand_type": "incomplete", "confidence": 0.5}
         
-        # Convert to tuples for Monte Carlo
         hole_tuples = [self.parse_card(c) for c in hole_cards]
         community_tuples = [self.parse_card(c) for c in community_cards]
         
-        # Use Monte Carlo simulation for more accurate equity
         mc_equity = self.monte_carlo_equity(hole_tuples, community_tuples, num_opponents, simulations=500)
         
-        # Find best 5-card combination
         best_hand = self.find_best_hand(all_cards)
         
-        # Calculate hand strength based on made hand
         base_strength = self.get_hand_base_strength(best_hand)
         
-        # Calculate draw potential
         draw_strength = self.calculate_draw_potential(hole_cards, community_cards, phase)
         
-        # Combine Monte Carlo equity with hand evaluation
         total_strength = (mc_equity * 0.6) + (base_strength * 0.3) + (draw_strength * 0.1)
         
         return {
@@ -336,11 +304,9 @@ class HandEvaluator:
         }
     
     def find_best_hand(self, cards: List[str]) -> Dict:
-        """Find the best 5-card poker hand from available cards"""
         if len(cards) < 5:
             return {"type": "incomplete", "rank": 0, "high_cards": []}
         
-        # Check all 5-card combinations
         best_hand = {"type": "high_card", "rank": 1, "high_cards": []}
         best_value = 0
         
@@ -355,7 +321,6 @@ class HandEvaluator:
         return best_hand
     
     def classify_hand(self, cards: List[str]) -> Dict:
-        """Classify a 5-card hand"""
         if len(cards) != 5:
             return {"type": "incomplete", "rank": 0}
         
@@ -369,66 +334,52 @@ class HandEvaluator:
         is_flush = max(suit_counts.values()) == 5
         is_straight = self.is_straight(ranks)
         
-        # Royal Flush
         if is_flush and is_straight and max(ranks) == 14 and min(ranks) == 10:
             return {"type": "royal_flush", "rank": 10, "high_cards": sorted(ranks, reverse=True)}
         
-        # Straight Flush
         if is_flush and is_straight:
             return {"type": "straight_flush", "rank": 9, "high_cards": sorted(ranks, reverse=True)}
         
-        # Four of a Kind
         if 4 in rank_counts.values():
             return {"type": "four_of_kind", "rank": 8, "high_cards": sorted(ranks, reverse=True)}
         
-        # Full House
         if 3 in rank_counts.values() and 2 in rank_counts.values():
             return {"type": "full_house", "rank": 7, "high_cards": sorted(ranks, reverse=True)}
         
-        # Flush
         if is_flush:
             return {"type": "flush", "rank": 6, "high_cards": sorted(ranks, reverse=True)}
         
-        # Straight
         if is_straight:
             return {"type": "straight", "rank": 5, "high_cards": sorted(ranks, reverse=True)}
         
-        # Three of a Kind
         if 3 in rank_counts.values():
             return {"type": "three_of_kind", "rank": 4, "high_cards": sorted(ranks, reverse=True)}
         
-        # Two Pair
         if list(rank_counts.values()).count(2) == 2:
             return {"type": "two_pair", "rank": 3, "high_cards": sorted(ranks, reverse=True)}
         
-        # Pair
         if 2 in rank_counts.values():
             return {"type": "pair", "rank": 2, "high_cards": sorted(ranks, reverse=True)}
         
-        # High Card
         return {"type": "high_card", "rank": 1, "high_cards": sorted(ranks, reverse=True)}
     
     def is_straight(self, ranks: List[int]) -> bool:
-        """Check if ranks form a straight"""
         sorted_ranks = sorted(set(ranks))
         
         if len(sorted_ranks) != 5:
             return False
         
-        # Normal straight
         if sorted_ranks[-1] - sorted_ranks[0] == 4:
             return True
         
-        # Ace-low straight (A-2-3-4-5)
         if sorted_ranks == [2, 3, 4, 5, 14]:
             return True
         
         return False
     
     def calculate_draw_potential(self, hole_cards: List[str], community_cards: List[str], phase: str) -> float:
-        """Calculate potential for improving hand on future streets"""
         if phase == "RIVER":
-            return 0.0  # No more cards coming
+            return 0.0
         
         all_cards = hole_cards + community_cards
         parsed = [self.parse_card(c) for c in all_cards]
@@ -440,18 +391,15 @@ class HandEvaluator:
         
         draw_score = 0.0
         
-        # Flush draw
         if max(suit_counts.values()) == 4:
-            # 9 outs for flush
             outs = 9
             if phase == "FLOP":
-                draw_score += 0.35  # ~35% to hit by river
-            else:  # TURN
-                draw_score += 0.20  # ~20% to hit on river
+                draw_score += 0.35
+            else:
+                draw_score += 0.20
         
         # Straight draw
         if self.has_straight_draw(ranks):
-            # Open-ended = 8 outs, gutshot = 4 outs
             is_open_ended = self.is_open_ended_straight_draw(ranks)
             if is_open_ended:
                 if phase == "FLOP":
@@ -464,7 +412,6 @@ class HandEvaluator:
                 else:
                     draw_score += 0.09
         
-        # Overcards
         hole_ranks = [self.CARD_VALUES[self.parse_card(c)[0]] for c in hole_cards]
         community_ranks = [self.CARD_VALUES[self.parse_card(c)[0]] for c in community_cards]
         overcards = sum(1 for hr in hole_ranks if hr > max(community_ranks))
@@ -475,15 +422,12 @@ class HandEvaluator:
         return min(draw_score, 1.0)
     
     def has_straight_draw(self, ranks: List[int]) -> bool:
-        """Check if there's a straight draw"""
         unique_ranks = sorted(set(ranks))
         
-        # Check for 4 in a row
         for i in range(len(unique_ranks) - 3):
             if unique_ranks[i+3] - unique_ranks[i] == 3:
                 return True
         
-        # Check for gaps that could be filled
         if len(unique_ranks) >= 4:
             for combo in itertools.combinations(unique_ranks, 4):
                 sorted_combo = sorted(combo)
@@ -493,10 +437,8 @@ class HandEvaluator:
         return False
     
     def is_open_ended_straight_draw(self, ranks: List[int]) -> bool:
-        """Check if it's an open-ended straight draw"""
         unique_ranks = sorted(set(ranks))
         
-        # Look for 4 consecutive cards
         for i in range(len(unique_ranks) - 3):
             if unique_ranks[i+3] - unique_ranks[i] == 3:
                 return True
@@ -504,10 +446,8 @@ class HandEvaluator:
         return False
     
     def get_hand_base_strength(self, hand: Dict) -> float:
-        """Convert hand rank to strength value"""
         hand_rank = hand.get("rank", 1)
         
-        # Map rank to strength (0.0 to 1.0)
         strength_map = {
             10: 1.00,  # Royal Flush
             9: 0.95,   # Straight Flush
@@ -524,13 +464,11 @@ class HandEvaluator:
         return strength_map.get(hand_rank, 0.2)
     
     def parse_card(self, card: str) -> Tuple[str, str]:
-        """Parse card string into rank and suit (e.g., 'As' -> ('A', 's'))"""
         if len(card) >= 2:
             return card[0], card[1]
-        return 'X', 'x'  # Invalid card
+        return 'X', 'x'
 
     def monte_carlo_equity(self, hole_cards: List[Tuple], community_cards: List[Tuple], num_opponents: int = 2, simulations: int = 1000) -> float:
-        """Calculate win probability using Monte Carlo simulation"""
         if not hole_cards or len(hole_cards) != 2:
             return 0.0
         
@@ -540,7 +478,6 @@ class HandEvaluator:
         
         wins = 0
         for _ in range(simulations):
-            # Deal random cards for remaining streets
             cards_needed = (5 - len(community_cards))
             if cards_needed > 0:
                 sample = random.sample(remaining_cards, min(cards_needed, len(remaining_cards)))
@@ -548,11 +485,9 @@ class HandEvaluator:
             else:
                 final_board = community_cards
             
-            # Deal opponent hands
             my_hand = list(hole_cards) + final_board
             my_rank = self.best_five_card_hand(my_hand)
             
-            # Check against opponents
             opponent_cards = random.sample(remaining_cards, min(2 * num_opponents, len(remaining_cards)))
             opponent_win = False
             
@@ -570,7 +505,6 @@ class HandEvaluator:
         return wins / simulations if simulations > 0 else 0.0
 
     def best_five_card_hand(self, seven_cards: List[Tuple]) -> Tuple:
-        """Find the best 5-card hand from 7 cards"""
         best_rank = (0, 0, 0, 0, 0)
         for five_cards in itertools.combinations(seven_cards, 5):
             rank = self.evaluate_five_card_hand(list(five_cards))
@@ -579,38 +513,33 @@ class HandEvaluator:
         return best_rank
 
     def evaluate_five_card_hand(self, cards: List[Tuple]) -> Tuple:
-        """Return hand ranking tuple for comparison"""
         ranks = [self.CARD_VALUES.get(c[0], 0) for c in cards]
         suits = [c[1] for c in cards]
         
-        # Check for flush
         is_flush = len(set(suits)) == 1
         
-        # Check for straight
         sorted_ranks = sorted(ranks, reverse=True)
         is_straight = (sorted_ranks[0] - sorted_ranks[4] == 4 and len(set(ranks)) == 5) or sorted_ranks == [14, 5, 4, 3, 2]
         
-        # Count ranks
         rank_counts = Counter(ranks)
         counts = sorted(rank_counts.values(), reverse=True)
         
-        # Determine hand type
         if is_straight and is_flush:
-            return (9, sorted_ranks[0])  # Straight flush
+            return (9, sorted_ranks[0])
         elif counts == [4, 1]:
-            return (8, rank_counts.most_common(1)[0][0])  # Four of a kind
+            return (8, rank_counts.most_common(1)[0][0])
         elif counts == [3, 2]:
-            return (7, rank_counts.most_common(1)[0][0])  # Full house
+            return (7, rank_counts.most_common(1)[0][0])
         elif is_flush:
-            return (6, tuple(sorted_ranks))  # Flush
+            return (6, tuple(sorted_ranks))
         elif is_straight:
-            return (5, sorted_ranks[0])  # Straight
+            return (5, sorted_ranks[0])
         elif counts == [3, 1, 1]:
-            return (4, rank_counts.most_common(1)[0][0])  # Three of a kind
+            return (4, rank_counts.most_common(1)[0][0])
         elif counts == [2, 2, 1]:
             pairs = sorted([r for r, c in rank_counts.items() if c == 2], reverse=True)
-            return (3, tuple(pairs))  # Two pair
+            return (3, tuple(pairs))
         elif counts == [2, 1, 1, 1]:
-            return (2, rank_counts.most_common(1)[0][0])  # Pair
+            return (2, rank_counts.most_common(1)[0][0])
         else:
-            return (1, tuple(sorted_ranks))  # High card
+            return (1, tuple(sorted_ranks))

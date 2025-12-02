@@ -2,10 +2,7 @@ from typing import Dict, List
 from collections import defaultdict
 
 class OpponentTracker:
-    # Tracks opponents and profiles
-    
     def __init__(self):
-        # Track stats for each opponent
         self.player_stats = defaultdict(lambda: {
             "hands_played": 0,
             "hands_won": 0,
@@ -40,29 +37,23 @@ class OpponentTracker:
         phase = state.get("phase", "UNKNOWN")
         current_player = state.get("currentPlayer")
         
-        # Track phase transitions
         if phase != self.last_phase:
             self.last_phase = phase
         
-        # Update player chip counts
         for player in players:
             player_id = player.get("id")
             chips = player.get("chips", 0)
             self.player_stats[player_id]["current_chips"] = chips
         
-        # Detect betting actions
         if current_player:
             self.last_aggressor = current_player
     
     def record_action(self, player_id: str, action: str, amount: int = 0, phase: str = "UNKNOWN"):
-        # Record player action
         stats = self.player_stats[player_id]
 
-        # Track bet sizing
         if amount > 0:
             stats["bet_sizes"].append(amount)
 
-        # Track street aggression/calls/folds
         if phase in ["FLOP", "TURN", "RIVER"]:
             if action in ["raise", "bet"]:
                 stats["street_aggression"][phase] += 1
@@ -94,7 +85,6 @@ class OpponentTracker:
                 stats["preflop_raises"] += 1
     
     def record_hand_result(self, player_id: str, won: bool, chips_delta: int):
-        # Record hand result
         stats = self.player_stats[player_id]
         stats["hands_played"] += 1
 
@@ -103,20 +93,14 @@ class OpponentTracker:
             stats["chips_won"] += chips_delta
         else:
             stats["chips_lost"] += abs(chips_delta)
-
-        # Track showdown hands for range analysis
-        # This requires passing hand info, so add a placeholder for future integration
-        # stats["showdown_hands"].append(hand_info)  # hand_info: dict with cards, board, action history
     
     def get_opponent_profiles(self, players: List[Dict]) -> List[Dict]:
-        # Get opponent profiles
         profiles = []
         
         for player in players:
             player_id = player.get("id")
             stats = self.player_stats[player_id]
             
-            # Calculate player tendencies
             profile = {
                 "id": player_id,
                 "player_type": self.classify_player(stats),
@@ -125,7 +109,7 @@ class OpponentTracker:
                 "pfr": self.calculate_pfr(stats),
                 "fold_to_cbet": self.calculate_fold_to_cbet(stats),
                 "chips": player.get("chips", 0),
-                "is_short_stack": player.get("chips", 0) < 500,  # Arbitrary threshold
+                "is_short_stack": player.get("chips", 0) < 500,
                 "is_big_stack": player.get("chips", 0) > 2000,
             }
             
@@ -134,7 +118,6 @@ class OpponentTracker:
         return profiles
     
     def classify_player(self, stats: Dict) -> str:
-        # Classify player type
         hands = stats["hands_played"]
         
         if hands < 5:
@@ -143,51 +126,43 @@ class OpponentTracker:
         aggression = self.calculate_aggression_factor(stats)
         vpip = self.calculate_vpip(stats)
         
-        # Tight vs Loose threshold
         is_tight = vpip < 0.18
         is_loose = vpip > 0.40
 
-        # Aggressive vs Passive threshold
         is_aggressive = aggression > 2.0
         is_passive = aggression < 0.8
 
-        # Nuanced player types
         if is_tight and is_aggressive:
-            return "TAG"  # Tight-Aggressive (strong player)
+            return "TAG"
         elif is_tight and is_passive:
-            return "nit"  # Very tight-passive
+            return "nit"
         elif is_loose and is_aggressive:
-            return "maniac"  # Very loose-aggressive
+            return "maniac"
         elif is_loose and is_passive:
-            return "fish"  # Loose-Passive (weak player)
+            return "fish"
         elif is_tight:
-            return "rock"  # Tight-Passive
+            return "rock"
         elif is_loose:
-            return "LAG"  # Loose-Aggressive
+            return "LAG"
         else:
             return "unknown"
     
     def calculate_aggression_factor(self, stats: Dict) -> float:
-        # Aggression factor
         aggressive = stats["aggressive_actions"]
-        passive = max(stats["total_calls"], 1)  # Avoid division by zero
+        passive = max(stats["total_calls"], 1)
         
         return aggressive / passive
     
     def calculate_vpip(self, stats: Dict) -> float:
-        # VPIP stat
         hands = stats["hands_played"]
         if hands == 0:
             return 0.0
         
-        # Estimate hands where they put money in
         voluntary_actions = stats["total_calls"] + stats["total_raises"]
         
-        # Rough VPIP estimate
         return min(voluntary_actions / max(hands, 1), 1.0)
     
     def calculate_pfr(self, stats: Dict) -> float:
-        # PFR stat
         hands = stats["hands_played"]
         if hands == 0:
             return 0.0
@@ -195,20 +170,16 @@ class OpponentTracker:
         return stats["preflop_raises"] / max(hands, 1)
     
     def calculate_fold_to_cbet(self, stats: Dict) -> float:
-        # Fold to c-bet stat
-        # This would require more detailed tracking
-        # For now, return a default value
         total_folds = stats["total_folds"]
         total_actions = (stats["total_folds"] + stats["total_calls"] + 
                         stats["total_raises"])
         
         if total_actions == 0:
-            return 0.5  # Default
+            return 0.5
         
         return total_folds / total_actions
     
     def get_player_tendency(self, player_id: str) -> Dict:
-        # Get player tendency
         stats = self.player_stats[player_id]
         
         return {
@@ -218,11 +189,10 @@ class OpponentTracker:
             "pfr": self.calculate_pfr(stats),
             "win_rate": self.calculate_win_rate(stats),
             "hands_played": stats["hands_played"],
-            "confidence": min(stats["hands_played"] / 20.0, 1.0)  # Need 20+ hands for good read
+            "confidence": min(stats["hands_played"] / 20.0, 1.0)
         }
     
     def calculate_win_rate(self, stats: Dict) -> float:
-        # Win rate
         hands = stats["hands_played"]
         if hands == 0:
             return 0.0
@@ -230,7 +200,6 @@ class OpponentTracker:
         return stats["hands_won"] / hands
     
     def suggest_adjustment(self, opponent_profile: Dict) -> Dict:
-        # Suggest strategy adjustment
         player_type = opponent_profile.get("player_type", "unknown")
         
         adjustments = {
@@ -274,17 +243,14 @@ class OpponentTracker:
         return adjustments.get(player_type, adjustments["unknown"])
     
     def reset_hand_tracking(self):
-        # Reset for new hand
         self.last_aggressor = None
     
     def get_table_dynamics(self, players: List[Dict]) -> Dict:
-        # Table dynamics
         profiles = self.get_opponent_profiles(players)
         
         active_players = [p for p in players if not p.get("folded", False)]
         num_active = len(active_players)
         
-        # Count player types
         player_types = [p["player_type"] for p in profiles]
         
         avg_aggression = sum(p["aggression_factor"] for p in profiles) / max(len(profiles), 1)
@@ -298,7 +264,6 @@ class OpponentTracker:
         }
     
     def get_table_recommendation(self, avg_aggression: float, num_players: int) -> str:
-        # Table recommendation with dynamic adjustment
         if avg_aggression > 2.5:
             return "Very aggressive table - tighten up, trap with strong hands, use tricky plays"
         elif avg_aggression > 1.5:
@@ -307,7 +272,6 @@ class OpponentTracker:
             return "Passive table - be aggressive, steal pots, apply pressure"
 
     def get_player_adjustments(self, opponent_id: str) -> Dict:
-        """Get dynamic strategy adjustments based on opponent profile"""
         stats = self.player_stats.get(opponent_id, {})
         vpip = stats.get("hands_played", 0)
         pfr = stats.get("preflop_raises", 0)
@@ -320,7 +284,6 @@ class OpponentTracker:
             "hand_range_tightness": 1.0
         }
         
-        # Adjust based on player type
         player_type = self.get_player_type(opponent_id)
         if player_type == "TAG":
             adjustments["fold_equity"] = 0.7

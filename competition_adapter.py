@@ -1,15 +1,9 @@
-"""
-Adapter to connect the bot to the dtaing11/Texas-HoldEm-Infrastructure
-Translates between the engine's protocol and the bot's expected format
-"""
 import asyncio
 import json
 import websockets
 from bot import PokerBot
 
 class CompetitionAdapter:
-    """Adapts bot to work with the competition engine"""
-    
     def __init__(self, api_key: str, table: str, player: str, server_url: str):
         self.api_key = api_key
         self.table = table
@@ -18,7 +12,6 @@ class CompetitionAdapter:
         self.bot = PokerBot(api_key, table, player, server_url)
         
     def get_ws_url(self) -> str:
-        """Construct WebSocket URL for competition engine"""
         return f"{self.server_url}/ws?apiKey={self.api_key}&table={self.table}&player={self.player}"
     
     def translate_state_to_bot(self, engine_state: dict) -> dict:
@@ -237,7 +230,6 @@ class CompetitionAdapter:
 
 
 async def main():
-    """Entry point"""
     import sys
     
     # Configuration
@@ -259,7 +251,6 @@ async def main():
    Server:  {SERVER_URL}
 """)
     
-    # Competition engine adapter
     adapter = CompetitionAdapter(API_KEY, TABLE, PLAYER, SERVER_URL)
     
     try:
