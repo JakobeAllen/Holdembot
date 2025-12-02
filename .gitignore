@@ -1,0 +1,19 @@
+# Log files
+*.log
+bot_debug.log
+bot_decisions.log
+logs/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# IDE files
+.vscode/
+.idea/
