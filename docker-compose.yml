@@ -1,0 +1,51 @@
+# Docker Compose for Texas Hold'em Competition
+# Run competition engine + your bot
+
+version: '3.8'
+
+services:
+  # Competition game engine (dtaing11/Texas-HoldEm-Infrastructure)
+  game-engine:
+    image: dtaing11/poker-ws:latest
+    ports:
+      - "8080:8080"
+    environment:
+      - API_KEY=dev
+    networks:
+      - poker-net
+
+  # Your bot
+  my-bot:
+    build: .
+    depends_on:
+      - game-engine
+    environment:
+      - API_KEY=dev
+      - TABLE=table-1
+      - PLAYER=MyBot
+      - SERVER_URL=ws://game-engine:8080
+    networks:
+      - poker-net
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+
+  # Opponent bot for testing (optional)
+  opponent-bot:
+    build: .
+    depends_on:
+      - game-engine
+    environment:
+      - API_KEY=dev
+      - TABLE=table-1
+      - PLAYER=OpponentBot
+      - SERVER_URL=ws://game-engine:8080
+    networks:
+      - poker-net
+    restart: unless-stopped
+    profiles:
+      - testing
+
+networks:
+  poker-net:
+    driver: bridge
