@@ -121,7 +121,7 @@ class DecisionEngine:
                 return {"action": "fold"}
         
         if phase == "PREFLOP":
-            return self.decide_preflop(
+            decision = self.decide_preflop(
                 adjusted_strength, hand_type, pot, to_call, our_chips,
                 position, num_players, pot_odds, strategy_zone, spr, m_ratio,
                 icm_risk_factor, all_chip_stacks, hand_cards, 
@@ -130,12 +130,22 @@ class DecisionEngine:
         else:
             hand_strength['community_cards'] = community_cards
             hand_strength['our_cards'] = hand_cards
-            return self.decide_postflop(
+            decision = self.decide_postflop(
                 adjusted_strength, hand_type, hand_strength, pot, to_call,
                 our_chips, position, num_players, pot_odds, phase,
                 strategy_zone, spr, m_ratio, icm_risk_factor, all_chip_stacks,
                 opponent_profiles
             )
+        
+        self.action_history.append({
+            'phase': phase,
+            'action': decision.get('action'),
+            'amount': decision.get('amount', 0)
+        })
+        if len(self.action_history) > 10:
+            self.action_history.pop(0)
+        
+        return decision
     
     def decide_preflop(self, strength: float, hand_type: str, pot: int,
                        to_call: int, our_chips: int, position: str,
@@ -277,6 +287,21 @@ class DecisionEngine:
                         opponent_profiles: List[Dict] = None) -> Dict:
         draw_potential = hand_strength.get("draw_potential", 0.0)
         
+        last_action = self.action_history[-1] if self.action_history else None
+        was_preflop_raiser = (last_action and last_action.get('phase') == 'PREFLOP' 
+                             and last_action.get('action') in ['raise', 'bet'])
+        
+        if phase == 'FLOP' and was_preflop_raiser and to_call == 0:
+            cbet_chance = random.random()
+            tight_opponent_count = sum(1 for op in opponent_profiles 
+                                      if op.get('vpip', 0.3) < 0.20) if opponent_profiles else 0
+            cbet_frequency = 0.75 if tight_opponent_count > 0 else 0.65
+            
+            if cbet_chance < cbet_frequency:
+                cbet_size = int(pot * random.uniform(0.5, 0.7))
+                print(f"🎯 C-BET: Firing on flop | Was preflop raiser | Bet ${cbet_size} ({cbet_size/pot*100:.0f}% pot) | Tight opps: {tight_opponent_count}")
+                return {"action": "raise", "amount": min(cbet_size, our_chips)}
+        
         should_commit = should_commit_based_on_spr(spr, strength, hand_type)
         
         spr_strategy = get_spr_strategy(spr, hand_type)
@@ -301,23 +326,25 @@ class DecisionEngine:
         
         if strength >= 0.75:
             if to_call == 0:
-                bet_size = get_spr_adjusted_bet_size(spr, pot, strength)
-                value_multiplier = 1.4 if strength >= 0.85 else 1.3
+                base_bet_pct = random.uniform(0.60, 0.75)
+                if strength >= 0.85:
+                    base_bet_pct = random.uniform(0.65, 0.80)
+                
+                bet_size = int(pot * base_bet_pct)
                 
                 if opponent_profiles:
                     fish_count = sum(1 for op in opponent_profiles if op.get('type') == 'Fish')
-                    if fish_count > 0:
-                        value_multiplier *= (1.0 + fish_count * 0.18)
+                    loose_count = sum(1 for op in opponent_profiles if op.get('vpip', 0.3) > 0.35)
+                    if fish_count > 0 or loose_count > 0:
+                        bet_size = int(bet_size * 1.15)
                 
                 if board_texture['texture'] == 'wet' and strength >= 0.85:
-                    value_multiplier *= 1.15
+                    bet_size = int(bet_size * 1.10)
                 elif board_texture['texture'] == 'dry' and phase == 'RIVER':
-                    value_multiplier *= 1.2
+                    bet_size = int(bet_size * 1.05)
                 
-                # Don't reduce bet size for 8-player - need to bet big for value
-                
-                bet_size = int(bet_size * value_multiplier * icm_risk_factor)
-                return {"action": "raise", "amount": min(bet_size, our_chips)}
+                bet_size = int(bet_size * icm_risk_factor)
+                return {"action": "raise", "amount": min(max(bet_size, 5), our_chips)}
             elif to_call < pot * 1.0:
                 if should_commit or spr < 3:
                     raise_amount = to_call * 3.5 + pot * 0.8
@@ -336,18 +363,18 @@ class DecisionEngine:
         
         elif strength >= 0.65 if num_players >= 6 else 0.60:
             if to_call == 0:
-                bet_size = get_spr_adjusted_bet_size(spr, pot, strength)
-                size_mult = 1.1 if num_players >= 6 else 1.3
+                base_bet_pct = random.uniform(0.50, 0.65)
+                bet_size = int(pot * base_bet_pct)
                 
                 if opponent_profiles:
                     fish_count = sum(1 for op in opponent_profiles if op.get('type') == 'Fish')
                     if fish_count > 0:
-                        size_mult *= (1.0 + fish_count * 0.12)
+                        bet_size = int(bet_size * 1.10)
                 
-                bet_size = int(bet_size * size_mult * icm_risk_factor)
+                bet_size = int(bet_size * icm_risk_factor)
                 
                 if board_texture['texture'] == 'wet':
-                    bet_size = int(bet_size * 1.1)
+                    bet_size = int(bet_size * 1.05)
                 
                 return {"action": "raise", "amount": min(bet_size, our_chips)}
             elif pot_odds < 0.25 if num_players >= 6 else 0.3 and to_call < pot:
@@ -364,9 +391,15 @@ class DecisionEngine:
         
         elif strength >= 0.40:
             if to_call == 0:
-                if num_players <= 2:
-                    bet_size = pot * (0.4 + self.aggression_factor * 0.1)
-                    return {"action": "raise", "amount": min(bet_size, our_chips)}
+                tight_count = sum(1 for op in opponent_profiles 
+                                 if op.get('vpip', 0.3) < 0.20) if opponent_profiles else 0
+                
+                bluff_chance = self.bluff_frequency + (tight_count * 0.08)
+                
+                if random.random() < bluff_chance or num_players <= 2:
+                    bluff_size_pct = random.uniform(0.35, 0.45)
+                    bet_size = int(pot * bluff_size_pct)
+                    return {"action": "raise", "amount": min(max(bet_size, 5), our_chips)}
                 else:
                     return {"action": "check"}
             elif pot_odds < 0.25:
@@ -374,8 +407,8 @@ class DecisionEngine:
             elif phase == "RIVER" and strength >= 0.45 and to_call <= pot * 1.0:
                 if opponent_profiles:
                     lag_count = sum(1 for op in opponent_profiles if op.get('type') in ['LAG', 'maniac'])
-                    # Call more vs LAG/maniac since they bluff often
-                    if lag_count > 0 and to_call <= pot * 1.5 and strength >= 0.40:
+                    loose_count = sum(1 for op in opponent_profiles if op.get('vpip', 0.3) > 0.40)
+                    if (lag_count > 0 or loose_count > 0) and to_call <= pot * 1.5 and strength >= 0.40:
                         return {"action": "call"}
                 return {"action": "fold"}
             else:

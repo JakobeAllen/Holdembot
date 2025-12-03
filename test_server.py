@@ -5,7 +5,7 @@ import random
 from hand_evaluator import HandEvaluator
 
 class PokerTestServer:
-    def __init__(self):
+    def __init__(self, force_opponent_type=None, starting_chips=1000):
         self.clients = {}
         self.game_state = {
             'phase': 'preflop',
@@ -13,6 +13,8 @@ class PokerTestServer:
             'community_cards': [],
             'current_bet': 0
         }
+        self.force_opponent_type = force_opponent_type
+        self.starting_chips = starting_chips
 
     def deal_cards(self, count=2, strong=False):
         ranks = ['2', '3', '4', '5', '6', '7', '8', '9', 'T', 'J', 'Q', 'K', 'A']
@@ -40,12 +42,13 @@ class PokerTestServer:
             join_data = json.loads(join_msg)
 
             if join_data.get('type') == 'join':
-                # Extract player name from connection
-                player_name = 'TestBot'
+                player_name = join_data.get('player', 'TestBot')
+                print(f"[DEBUG] Received join message: {join_data}")
+                print(f"[DEBUG] Extracted player_name: {player_name}")
                 self.clients[client_id] = {
                     'websocket': websocket,
                     'name': player_name,
-                    'chips': 1000
+                    'chips': self.starting_chips
                 }
 
                 print(f"🎮 Player joined: {player_name}")
@@ -62,8 +65,8 @@ class PokerTestServer:
                 del self.clients[client_id]
     
     async def simulate_game(self, websocket, client_id, player_name):
-        player_chips = 1000
-        opponent_chips = [1000, 1000, 1000, 1000, 1000, 1000, 1000]
+        player_chips = self.starting_chips
+        opponent_chips = [self.starting_chips] * 7
         
         for hand_num in range(1, 1001):
             print(f"\nHand #{hand_num}")
@@ -152,7 +155,10 @@ class PokerTestServer:
             
             opponent_types = {}
             for i in range(7):
-                opponent_types[f'Opponent{i+1}'] = random.choice(['TAG', 'LAG', 'Fish', 'Rock'])
+                if self.force_opponent_type:
+                    opponent_types[f'Opponent{i+1}'] = self.force_opponent_type
+                else:
+                    opponent_types[f'Opponent{i+1}'] = random.choice(['TAG', 'LAG', 'Fish', 'Rock'])
             
             # Smarter opponent decision logic with personality types
             def opponent_action(cards, phase, position, opponent_type, pot_odds=0.3):
@@ -398,12 +404,32 @@ class PokerTestServer:
         print(f"\n🎉 Test session complete for {player_name}")
 
 async def main():
-    server = PokerTestServer()
+    import sys
+    force_type = None
+    starting_chips = 1000
+    
+    if len(sys.argv) > 1:
+        if sys.argv[1] in ['TAG', 'LAG', 'Fish', 'Rock']:
+            force_type = sys.argv[1]
+            print(f"🎯 Forcing all opponents to: {force_type}")
+    
+    if len(sys.argv) > 2:
+        try:
+            starting_chips = int(sys.argv[2])
+            print(f"💰 Starting chips: {starting_chips}")
+        except:
+            pass
+    
+    server = PokerTestServer(force_opponent_type=force_type, starting_chips=starting_chips)
     
     print("=" * 50)
     print("🎰  Poker Test Server  🎰")
     print("=" * 50)
-    print("\nServer starting on ws://localhost:8080")
+    print(f"\nServer starting on ws://localhost:8080")
+    if force_type:
+        print(f"All opponents forced to: {force_type}")
+    if starting_chips != 1000:
+        print(f"Starting chips: {starting_chips}")
     print("Waiting for bot connections...\n")
     
     async with websockets.serve(server.handle_client, "localhost", 8080):

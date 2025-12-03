@@ -44,11 +44,12 @@ class HandEvaluator:
     
     LATE_POSITION_RANGE = MIDDLE_POSITION_RANGE | {
         '66', '55', '44', '33', '22',
-        'A8s', 'A7s', 'A6s', 'A5s', 'A4s',
-        'ATo', 'A9o',
-        'K9s', 'Q9s', 'J9s', 'T9s',
-        'QJo', 'JTo',
-        '98s', '87s', '76s', '65s'
+        'A8s', 'A7s', 'A6s', 'A5s', 'A4s', 'A3s', 'A2s',
+        'ATo', 'A9o', 'A8o',
+        'K9s', 'K8s', 'K7s', 'Q9s', 'J9s', 'T9s',
+        'QJo', 'JTo', 'T9o',
+        '98s', '87s', '76s', '65s', '54s',
+        'KTo', 'QTo'
     }
     
     SMALL_BLIND_DEFENSE = MIDDLE_POSITION_RANGE

@@ -178,9 +178,9 @@ class OpponentTracker:
         if hands == 0:
             return 0.0
         
-        voluntary_actions = stats["total_calls"] + stats["total_raises"]
+        preflop_voluntary = stats["preflop_calls"] + stats["preflop_raises"]
         
-        return min(voluntary_actions / max(hands, 1), 1.0)
+        return min(preflop_voluntary / max(hands, 1), 1.0)
     
     def calculate_pfr(self, stats: Dict) -> float:
         hands = stats["hands_played"]

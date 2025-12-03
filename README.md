@@ -122,16 +122,94 @@ If you don't have Docker, run this instead:
 python bot.py your_api_key table-1 YourBotName ws://competition-server-url:8080
 ```
 
+## Advanced Testing
+
+### Scenario Testing (vs Specific Opponent Types)
+
+Test how your bot performs against specific opponent styles:
+
+```powershell
+# Test vs all Rock opponents (30 hands)
+.\test_scenario.ps1
+```
+
+This runs 4 scenarios:
+- vs Rock (tight-passive)
+- vs LAG (loose-aggressive)
+- vs Fish (weak-passive)
+- vs TAG (tight-aggressive)
+
+### Stack Size Testing (M-Ratio Zones)
+
+Test how your bot handles different stack sizes:
+
+```powershell
+# Test with short and deep stacks (30 hands each)
+.\test_stacks.ps1
+```
+
+This tests:
+- 500 chips (M=33.3, GREEN zone)
+- 2000 chips (M=133.3, GREEN+ zone)
+
+### Range Analysis
+
+See which hands your bot is folding too often:
+
+```powershell
+# Run bot for 100+ hands
+python bot.py dev table-1 TestBot ws://localhost:8080
+
+# Bot will print range analysis showing:
+# - Fold % by position (early/middle/late)
+# - Top 10 hands folded most often
+```
+
+Example output:
+```
+📊 RANGE ANALYSIS (After 120 hands)
+Early Position: 85% fold (tight)
+Middle Position: 72% fold (standard)
+Late Position: 58% fold (aggressive)
+
+Top Folds:
+1. AJs (late) - 67% folded
+2. KTs (late) - 71% folded
+3. QJs (middle) - 64% folded
+```
+
+### Self-Play Testing
+
+Test for exploitable patterns by running 8 bot copies:
+
+```powershell
+# Terminal 1: Start self-play server
+python test_selfplay.py
+
+# Terminal 2-9: Start 8 bots
+python bot.py dev table-1 bot1 ws://localhost:8090
+python bot.py dev table-1 bot2 ws://localhost:8090
+python bot.py dev table-1 bot3 ws://localhost:8090
+python bot.py dev table-1 bot4 ws://localhost:8090
+python bot.py dev table-1 bot5 ws://localhost:8090
+python bot.py dev table-1 bot6 ws://localhost:8090
+python bot.py dev table-1 bot7 ws://localhost:8090
+python bot.py dev table-1 bot8 ws://localhost:8090
+```
+
+After 50 hands, server shows which bot copy won most. If one dominates, you have exploitable patterns.
+
 ## Bot Performance
 
 Based on testing, this bot achieves:
-- **Win Rate**: 84-86% in 3-player games
-- **ROI**: +6% to +14% profit over 1000+ hands
-- **Aggression Factor**: 20-21 (very aggressive)
-- **Best Against**: Fish and Rock opponents
-- **Strategy**: Value extraction through aggressive betting
+- **Win Rate**: 72% against mixed opponents (TAG/LAG/Fish/Rock)
+- **ROI**: -2.5% (improving from -10%)
+- **Estimated Win Probability**: 19-31% in 8-player tournament
+- **Aggression Factor**: 1.2 (balanced)
+- **Best Against**: Tight opponents (Rock, TAG)
+- **Weakness**: Struggles against loose-aggressive players
 
-The bot is designed to maximize profit by betting big when it has strong hands and stealing blinds from weak players.
+The bot uses exploitative adjustments, c-betting, and position-based ranges to maximize value.
 
 ## Files You Need
 

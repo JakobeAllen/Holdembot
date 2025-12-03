@@ -4,6 +4,7 @@ import websockets
 import sys
 import logging
 from typing import Optional, Dict, List
+from datetime import datetime
 from hand_evaluator import HandEvaluator
 from decision_engine import DecisionEngine
 from opponent_tracker import OpponentTracker
@@ -53,6 +54,15 @@ class PokerBot:
         self.opponent_type_hands = {'TAG': 0, 'LAG': 0, 'Fish': 0, 'Rock': 0}
         self.current_hand_was_bluff = False
         
+        self.hand_history_file = open('hand_history.txt', 'a')
+        self.current_hand_log = []
+        
+        self.range_stats = {
+            'early': {'total': 0, 'folded': 0, 'by_hand': {}},
+            'middle': {'total': 0, 'folded': 0, 'by_hand': {}},
+            'late': {'total': 0, 'folded': 0, 'by_hand': {}}
+        }
+        
     def get_ws_url(self) -> str:
         return f"{self.server_url}/ws?apiKey={self.api_key}&table={self.table}&player={self.player}"
     
@@ -69,7 +79,7 @@ class PokerBot:
                 async with websockets.connect(url) as ws:
                     retry_count = 0
                     self.should_disconnect = False  # Reset disconnect flag on each connection
-                    await self.send_message(ws, {"type": "join"})
+                    await self.send_message(ws, {"type": "join", "player": self.player})
                     print(f"✅ Joined table as {self.player}")
                     
                     while True:
@@ -165,10 +175,23 @@ class PokerBot:
                     self.should_disconnect = True
                     logging.info(f"Chips below 10 ({self.current_chips}) - will disconnect")
 
+            for player in players:
+                player_id = player.get("id")
+                if player_id != self.player and not player.get("folded"):
+                    bet = player.get("bet", 0)
+                    if bet > 0 and phase == "PREFLOP":
+                        if bet > 10:
+                            self.opponent_tracker.record_action(player_id, "raise", bet, phase, pot)
+                        else:
+                            self.opponent_tracker.record_action(player_id, "call", bet, phase, pot)
+                elif player_id != self.player and player.get("folded"):
+                    self.opponent_tracker.record_action(player_id, "fold", 0, phase, pot)
+            
+            self.opponent_tracker.observe_state(state, players)
+            
             current_player = state.get("currentPlayer")
             print(f"[DEBUG] handle_state_update: current_player={current_player}")
             if current_player != self.player:
-                self.opponent_tracker.observe_state(state, players)
                 print("[DEBUG] Not our turn, returning.")
                 return
             print(f"\n{'='*60}")
@@ -253,7 +276,26 @@ class PokerBot:
             print(f"[DEBUG] make_decision: decision={decision}")
 
             action_type = decision["action"]
+            
+            log_entry = f"{datetime.now().strftime('%H:%M:%S')} | Hand {self.hands_played} | {phase} | Cards: {our_player.get('cards', [])} | Strength: {hand_strength.get('strength', 0):.2f} | Pos: {position} | Action: {action_type}"
+            if action_type == "raise":
+                log_entry += f" ${decision.get('amount', 0)}"
+            log_entry += f" | Reason: {decision.get('reason', 'N/A')}"
+            self.current_hand_log.append(log_entry)
 
+            if phase == "PREFLOP":
+                cards = our_player.get('cards', [])
+                if len(cards) == 2:
+                    hand_notation = hand_strength.get('notation', 'unknown')
+                    pos_key = position if position in ['early', 'middle', 'late'] else 'early'
+                    self.range_stats[pos_key]['total'] += 1
+                    if hand_notation not in self.range_stats[pos_key]['by_hand']:
+                        self.range_stats[pos_key]['by_hand'][hand_notation] = {'total': 0, 'folded': 0}
+                    self.range_stats[pos_key]['by_hand'][hand_notation]['total'] += 1
+                    if action_type == "fold":
+                        self.range_stats[pos_key]['folded'] += 1
+                        self.range_stats[pos_key]['by_hand'][hand_notation]['folded'] += 1
+            
             if action_type == "fold":
                 self.total_folds += 1
                 if phase == "PREFLOP":
@@ -345,6 +387,22 @@ class PokerBot:
         winning_hand = msg.get('winning_hand', '')
         opponent_types = msg.get('opponent_types', {})
         
+        for player in self.game_state.get("players", []):
+            player_id = player.get("id")
+            if player_id == self.player:
+                continue
+            won = player_id == winner
+            chip_delta = pot if won else 0
+            self.opponent_tracker.record_hand_result(player_id, won, chip_delta)
+        
+        if self.current_hand_log:
+            self.hand_history_file.write(f"\n=== Hand {self.hands_played} ===\n")
+            for entry in self.current_hand_log:
+                self.hand_history_file.write(entry + "\n")
+            self.hand_history_file.write(f"Result: {winner} wins ${pot} with {winning_hand}\n")
+            self.hand_history_file.flush()
+            self.current_hand_log = []
+        
         print(f"\n{'='*60}")
         print(f"🎰 SHOWDOWN RESULTS")
         print(f"{'='*60}")
@@ -387,7 +445,7 @@ class PokerBot:
         passive_actions = self.total_calls + self.total_folds if (self.total_calls + self.total_folds) > 0 else 1
         aggression_factor = (self.total_bets + self.total_raises) / passive_actions
         
-        if (self.hands_played + 1) % 50 == 0:
+        if (self.hands_played + 1) % 20 == 0:
             print(f"\n📊 Session Stats (Hand {self.hands_played + 1}):")
             print(f"   Hands Won: {self.hands_won}/{self.hands_played + 1} ({(self.hands_won/(self.hands_played + 1)*100):.1f}%)")
             print(f"   Showdowns: {self.showdowns_won}/{self.showdowns_reached} ({(self.showdowns_won/max(1,self.showdowns_reached)*100):.1f}%)")
@@ -397,6 +455,7 @@ class PokerBot:
             print(f"   Current: ${self.current_chips} ({chip_change:+d}, {chip_change_pct:+.1f}%)")
             print(f"   Peak: ${self.max_chips} | Low: ${self.min_chips}")
             print(f"   Largest Win: ${self.largest_pot_won} | Loss: ${self.largest_pot_lost}")
+            self.print_opponent_stats()
             print(f"{'='*60}\n")
         
         self.hands_played += 1
@@ -460,6 +519,45 @@ class PokerBot:
                 print(f"   vs {opp_type:4s}: {wins}/{hands} wins ({win_rate:.1f}%)")
         
         print(f"\n{'='*60}\n")
+    
+    def print_opponent_stats(self):
+        print(f"\n🎯 Opponent Profiles:")
+        stats = self.opponent_tracker.stats
+        for opp_id, opp_stats in stats.items():
+            if opp_id == self.player:
+                continue
+            vpip = opp_stats.get('vpip', 0.0)
+            pfr = opp_stats.get('pfr', 0.0)
+            hands = opp_stats.get('hands_played', 0)
+            player_type = 'UNKNOWN'
+            if hands > 5:
+                if vpip > 0.35:
+                    player_type = 'FISH' if pfr < 0.15 else 'LAG'
+                elif vpip < 0.20:
+                    player_type = 'NIT'
+                else:
+                    player_type = 'TAG'
+            print(f"   {opp_id}: VPIP={vpip:.2f} PFR={pfr:.2f} Type={player_type} (n={hands})")
+    
+    def print_range_analysis(self):
+        print(f"\n📊 Range Analysis:")
+        for pos in ['early', 'middle', 'late']:
+            stats = self.range_stats[pos]
+            total = stats['total']
+            if total == 0:
+                continue
+            folded = stats['folded']
+            fold_pct = (folded / total * 100) if total > 0 else 0
+            print(f"   {pos.upper()}: folded {fold_pct:.1f}% ({folded}/{total})")
+            
+            if total >= 20:
+                top_folds = sorted(
+                    [(hand, data['folded'], data['total']) for hand, data in stats['by_hand'].items() if data['total'] >= 3],
+                    key=lambda x: x[1]/x[2] if x[2] > 0 else 0,
+                    reverse=True
+                )[:5]
+                if top_folds:
+                    print(f"      Top folds: {', '.join([f'{h}({f}/{t})' for h, f, t in top_folds])}")
 
 
 async def main():
