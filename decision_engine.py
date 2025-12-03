@@ -12,6 +12,7 @@ class DecisionEngine:
         self.aggression_factor = 1.8
         self.bluff_frequency = 0.18
         self.icm = ICMCalculator()
+        self.action_history = []
         
     def decide(self, hand_cards: List[str], community_cards: List[str], 
                hand_strength: Dict, phase: str, pot: int, to_call: int,
@@ -48,6 +49,9 @@ class DecisionEngine:
         adjusted_strength *= position_multiplier
         adjusted_strength *= icm_risk_factor
         
+        randomization = random.uniform(0.97, 1.03)
+        adjusted_strength *= randomization
+        
         if strategy_zone == "RED":
             adjusted_strength *= 1.15
         elif strategy_zone == "ORANGE":
@@ -61,6 +65,7 @@ class DecisionEngine:
         avg_passivity = 1.0
         avg_vpip = 0.2
         opponent_types = []
+        opponent_ranges = []
         if opponent_profiles:
             total_agg = sum([op.get('aggression', 1.0) for op in opponent_profiles])
             total_pass = sum([op.get('passivity', 1.0) for op in opponent_profiles])
@@ -69,20 +74,37 @@ class DecisionEngine:
             avg_passivity = total_pass / len(opponent_profiles)
             avg_vpip = total_vpip / len(opponent_profiles)
             opponent_types = [op.get('type', 'unknown') for op in opponent_profiles]
+            opponent_ranges = [op.get('range', 'random') for op in opponent_profiles]
         
-        base_aggression = 1.8
-        if 'Rock' in opponent_types or avg_passivity > 1.2:
-            self.aggression_factor = 2.2 + (avg_passivity - avg_aggression) * 0.3
-            self.bluff_frequency = 0.25
-        elif 'Fish' in opponent_types or avg_vpip > 0.35:
-            self.aggression_factor = 2.0 + (avg_passivity - avg_aggression) * 0.25
-            self.bluff_frequency = 0.10
+        if num_players >= 7:
+            base_aggression = 1.0
+        elif num_players >= 5:
+            base_aggression = 1.3
         else:
-            self.aggression_factor = base_aggression + (avg_passivity - avg_aggression) * 0.25
-            self.bluff_frequency = 0.18 + (0.25 - avg_vpip) * 0.12
+            base_aggression = 1.6
         
-        self.aggression_factor = max(1.2, min(self.aggression_factor, 2.5))
-        self.bluff_frequency = max(0.08, min(self.bluff_frequency, 0.30))
+        if 'LAG' in opponent_types or 'maniac' in opponent_types:
+            self.aggression_factor = 1.1 if num_players <= 4 else 0.9
+            self.bluff_frequency = 0.06 if num_players <= 4 else 0.03
+        elif 'Rock' in opponent_types or avg_passivity > 1.2:
+            self.aggression_factor = (1.5 + (avg_passivity - avg_aggression) * 0.2) if num_players <= 4 else 1.2
+            self.bluff_frequency = 0.20 if num_players <= 4 else 0.10
+        elif 'Fish' in opponent_types or avg_vpip > 0.35:
+            self.aggression_factor = (1.4 + (avg_passivity - avg_aggression) * 0.15) if num_players <= 4 else 1.1
+            self.bluff_frequency = 0.04 if num_players <= 4 else 0.02
+        else:
+            self.aggression_factor = base_aggression + (avg_passivity - avg_aggression) * 0.15
+            self.bluff_frequency = (0.12 + (0.25 - avg_vpip) * 0.08) if num_players <= 4 else 0.06
+        
+        stack_multiplier = 1.0
+        if our_chips > 1500:
+            stack_multiplier = 1.10
+        elif our_chips < 500:
+            stack_multiplier = 0.90
+        
+        self.aggression_factor *= stack_multiplier
+        self.aggression_factor = max(0.9, min(self.aggression_factor, 1.8))
+        self.bluff_frequency = max(0.03, min(self.bluff_frequency, 0.25))
 
 
         import logging
@@ -106,10 +128,13 @@ class DecisionEngine:
                 getattr(self, 'hand_evaluator', None)
             )
         else:
+            hand_strength['community_cards'] = community_cards
+            hand_strength['our_cards'] = hand_cards
             return self.decide_postflop(
                 adjusted_strength, hand_type, hand_strength, pot, to_call,
                 our_chips, position, num_players, pot_odds, phase,
-                strategy_zone, spr, m_ratio, icm_risk_factor, all_chip_stacks
+                strategy_zone, spr, m_ratio, icm_risk_factor, all_chip_stacks,
+                opponent_profiles
             )
     
     def decide_preflop(self, strength: float, hand_type: str, pot: int,
@@ -121,7 +146,7 @@ class DecisionEngine:
         
         position_numeric = {"early": 0, "middle": 1, "late": 2, "heads-up": 2, "unknown": 1}.get(position, 1)
         
-        if hand_evaluator and hand_cards and strategy_zone not in ["RED", "ORANGE"]:
+        if hand_evaluator and hand_cards:
             facing_raise = (to_call > 0)
             is_playable = hand_evaluator.is_playable_hand(
                 hand_cards, position_numeric, num_players, facing_raise
@@ -129,15 +154,13 @@ class DecisionEngine:
             
             if not is_playable:
                 import logging
-                logging.info(f"Position fold: hand not playable from {position} (facing_raise={facing_raise})")
+                logging.info(f"Fold: unplayable hand from {position}")
                 if to_call > 0:
                     return {"action": "fold"}
                 else:
                     return {"action": "check"}
             
-            # Apply position multiplier to strength
-            position_mult = hand_evaluator.get_position_multiplier(position_numeric, num_players)
-            strength *= position_mult
+            # Position multiplier already applied in main decide() method - don't double-apply
         
         if strategy_zone == "RED":
             if strength >= 0.45:
@@ -146,15 +169,16 @@ class DecisionEngine:
                 if to_call == 0:
                     return {"action": "check"}
                 else:
-                    return {"action": "check"}
+                    return {"action": "fold"}
         
         if strategy_zone == "ORANGE":
-            if strength >= 0.55:
+            threshold = 0.58 if num_players >= 6 else 0.55
+            if strength >= threshold:
                 return {"action": "raise", "amount": our_chips}
-            elif strength >= 0.40 and to_call == 0:
+            elif strength >= 0.50 and to_call == 0:
                 return {"action": "raise", "amount": our_chips}
             elif to_call > 0:
-                if strength >= 0.50:
+                if strength >= 0.55:
                     return {"action": "call"}
                 else:
                     return {"action": "fold"}
@@ -163,10 +187,12 @@ class DecisionEngine:
         
         if strength >= 0.90:
             if to_call == 0:
-                raise_amount = max(pot * 1.8, pot + 60)
+                size_mult = 1.4 if num_players >= 6 else 1.8
+                raise_amount = max(pot * size_mult, pot + 50)
                 return {"action": "raise", "amount": min(raise_amount, our_chips)}
             elif to_call < our_chips * 0.3:
-                raise_amount = to_call * 4.5 + pot * 1.0
+                size_mult = 3.5 if num_players >= 6 else 4.5
+                raise_amount = to_call * size_mult + pot * 0.8
                 return {"action": "raise", "amount": min(raise_amount, our_chips)}
             else:
                 if strength >= 0.95:
@@ -189,26 +215,27 @@ class DecisionEngine:
             else:
                 return {"action": "fold"}
         
-        elif strength >= 0.55:
+        elif strength >= 0.62 if num_players >= 6 else 0.58:
             if to_call == 0:
                 if position == "late":
-                    raise_amount = pot * 1.2 + 30
+                    size_mult = 0.8 if num_players >= 6 else 1.0
+                    raise_amount = pot * size_mult + 20
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
-                elif position == "middle":
-                    raise_amount = pot * 0.9 + 25
+                elif position == "middle" and num_players <= 5:
+                    raise_amount = pot * 0.7 + 15
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 else:
                     return {"action": "check"}
-            elif to_call < pot * 0.5:
+            elif to_call < pot * 0.4:
                 return {"action": "call"}
-            elif to_call < our_chips * 0.15 and num_players <= 4:
+            elif to_call < our_chips * 0.12:
                 return {"action": "call"}
             else:
                 return {"action": "fold"}
         
         elif strength >= 0.40:
             if to_call == 0:
-                if position == "late" and num_players <= 4:
+                if position == "late" and num_players <= 5:
                     raise_amount = pot * 1.5 + 25
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 elif position == "middle" and num_players <= 3:
@@ -216,16 +243,27 @@ class DecisionEngine:
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 else:
                     return {"action": "check"}
+            elif to_call > 0 and to_call < pot * 0.5 and num_players >= 3 and position == "late":
+                if strength >= 0.55 and random.random() < 0.35:
+                    raise_amount = to_call * 4.5 + pot * 0.4
+                    return {"action": "raise", "amount": min(raise_amount, our_chips)}
+                else:
+                    return {"action": "call"}
             elif to_call < pot * 0.3 and num_players >= 3:
                 return {"action": "call"}
             else:
                 return {"action": "fold"}
         
         else:
-            if to_call == 0 and position == "late" and num_players <= 3:
-                raise_amount = pot * 0.75 + 10
-                return {"action": "raise", "amount": min(raise_amount, our_chips)}
-            elif to_call == 0:
+            # Hands below 0.40 strength should mostly fold/check
+            if to_call == 0:
+                # Only steal blinds from late position in 3-player or less with decent strength
+                if position == "late" and num_players <= 3 and strength >= 0.30:
+                    if pot <= 20 and random.random() < 0.35:
+                        raise_amount = pot * 1.0 + 12
+                        import logging
+                        logging.info(f"Blind steal from late position (strength={strength:.2f})")
+                        return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 return {"action": "check"}
             else:
                 return {"action": "fold"}
@@ -235,7 +273,8 @@ class DecisionEngine:
                         our_chips: int, position: str, num_players: int,
                         pot_odds: float, phase: str, strategy_zone: str,
                         spr: float, m_ratio: float, icm_risk_factor: float,
-                        all_chip_stacks: List[int] = None) -> Dict:
+                        all_chip_stacks: List[int] = None,
+                        opponent_profiles: List[Dict] = None) -> Dict:
         draw_potential = hand_strength.get("draw_potential", 0.0)
         
         should_commit = should_commit_based_on_spr(spr, strength, hand_type)
@@ -245,12 +284,39 @@ class DecisionEngine:
         import logging
         logging.info(f"SPR Analysis: spr={spr:.1f}, commitment={spr_strategy['commitment']}, advice={spr_strategy['advice']}")
         
-        effective_strength = strength + draw_potential * (0.7 if num_players <= 3 else 0.5)
+        board_texture = self.analyze_board_texture(hand_strength.get('community_cards', []))
+        blocker_value = 0.0
+        if 'our_cards' in hand_strength:
+            blocker_value = self.calculate_blockers(hand_strength['our_cards'], board_texture)
+        
+        multi_street_plan = self.plan_multi_street(strength, phase, pot, our_chips, draw_potential)
+        
+        draw_weight = 0.5 if num_players <= 3 else 0.3
+        if num_players >= 6:
+            draw_weight = 0.2
+        effective_strength = strength + draw_potential * draw_weight + blocker_value
+        
+        # Removed trapping logic - just bet strong hands for value
+        # Trapping loses money in 8-player poker
         
         if strength >= 0.75:
             if to_call == 0:
                 bet_size = get_spr_adjusted_bet_size(spr, pot, strength)
-                bet_size = int(bet_size * 1.5 * icm_risk_factor)
+                value_multiplier = 1.4 if strength >= 0.85 else 1.3
+                
+                if opponent_profiles:
+                    fish_count = sum(1 for op in opponent_profiles if op.get('type') == 'Fish')
+                    if fish_count > 0:
+                        value_multiplier *= (1.0 + fish_count * 0.18)
+                
+                if board_texture['texture'] == 'wet' and strength >= 0.85:
+                    value_multiplier *= 1.15
+                elif board_texture['texture'] == 'dry' and phase == 'RIVER':
+                    value_multiplier *= 1.2
+                
+                # Don't reduce bet size for 8-player - need to bet big for value
+                
+                bet_size = int(bet_size * value_multiplier * icm_risk_factor)
                 return {"action": "raise", "amount": min(bet_size, our_chips)}
             elif to_call < pot * 1.0:
                 if should_commit or spr < 3:
@@ -268,17 +334,28 @@ class DecisionEngine:
                         return {"action": "fold"}
                     return {"action": "call"}
         
-        elif strength >= 0.55:
+        elif strength >= 0.65 if num_players >= 6 else 0.60:
             if to_call == 0:
                 bet_size = get_spr_adjusted_bet_size(spr, pot, strength)
-                bet_size = int(bet_size * 1.35 * icm_risk_factor)
+                size_mult = 1.1 if num_players >= 6 else 1.3
+                
+                if opponent_profiles:
+                    fish_count = sum(1 for op in opponent_profiles if op.get('type') == 'Fish')
+                    if fish_count > 0:
+                        size_mult *= (1.0 + fish_count * 0.12)
+                
+                bet_size = int(bet_size * size_mult * icm_risk_factor)
+                
+                if board_texture['texture'] == 'wet':
+                    bet_size = int(bet_size * 1.1)
+                
                 return {"action": "raise", "amount": min(bet_size, our_chips)}
-            elif pot_odds < 0.3 and to_call < pot:
+            elif pot_odds < 0.25 if num_players >= 6 else 0.3 and to_call < pot:
                 return {"action": "call"}
-            elif to_call > pot * 0.7:
-                if spr < 4 and strength >= 0.60:
+            elif to_call > pot * 0.6:
+                if spr < 4 and strength >= 0.65:
                     return {"action": "call"}
-                elif strength >= 0.65 and phase != "RIVER":
+                elif strength >= 0.70 and phase != "RIVER":
                     return {"action": "call"}
                 else:
                     return {"action": "fold"}
@@ -294,6 +371,13 @@ class DecisionEngine:
                     return {"action": "check"}
             elif pot_odds < 0.25:
                 return {"action": "call"}
+            elif phase == "RIVER" and strength >= 0.45 and to_call <= pot * 1.0:
+                if opponent_profiles:
+                    lag_count = sum(1 for op in opponent_profiles if op.get('type') in ['LAG', 'maniac'])
+                    # Call more vs LAG/maniac since they bluff often
+                    if lag_count > 0 and to_call <= pot * 1.5 and strength >= 0.40:
+                        return {"action": "call"}
+                return {"action": "fold"}
             else:
                 return {"action": "fold"}
         
@@ -307,6 +391,12 @@ class DecisionEngine:
                         return {"action": "check"}
                 elif pot_odds < draw_potential * 0.8:
                     return {"action": "call"}
+                elif draw_potential >= 0.35 and phase != "RIVER":
+                    implied_odds = (pot + min(our_chips, pot * 1.5)) / max(to_call, 1)
+                    if implied_odds >= 3.0:
+                        return {"action": "call"}
+                    else:
+                        return {"action": "fold"}
                 else:
                     return {"action": "fold"}
             else:
@@ -316,44 +406,119 @@ class DecisionEngine:
                     return {"action": "fold"}
         
         else:
+            # Don't bluff with garbage hands - just check/fold
             if to_call == 0:
-                if self.should_bluff(position, num_players, phase, pot, our_chips):
-                    bet_size = pot * (0.65 + self.bluff_frequency * 0.5)
-                    return {"action": "raise", "amount": min(bet_size, our_chips)}
-                else:
-                    return {"action": "check"}
+                return {"action": "check"}
             else:
                 return {"action": "fold"}
     
     def calculate_value_bet(self, pot: int, strength: float, num_players: int) -> float:
-        base_multiplier = 0.5 + (strength - 0.75) * 0.8
+        if strength >= 0.85:
+            base_multiplier = 0.9 + (strength - 0.85) * 1.2
+        elif strength >= 0.75:
+            base_multiplier = 0.7 + (strength - 0.75) * 1.0
+        else:
+            base_multiplier = 0.5 + (strength - 0.65) * 0.8
         
-        player_adjustment = 1.0 if num_players <= 2 else 0.8
+        player_adjustment = 1.1 if num_players <= 2 else 0.85
         
         bet_size = pot * base_multiplier * player_adjustment * self.aggression_factor
         
-        return max(bet_size, pot * 0.4)
+        return max(bet_size, pot * 0.5)
     
     def should_bluff(self, position: str, num_players: int, phase: str,
                      pot: int, our_chips: int) -> bool:
         if our_chips < pot * 2:
             return False
         
+        fold_equity = 0.5
         if position == "late":
+            fold_equity = 0.6
             bluff_chance = self.bluff_frequency * 1.5
         elif position == "middle":
+            fold_equity = 0.5
             bluff_chance = self.bluff_frequency
         else:
+            fold_equity = 0.3
             bluff_chance = self.bluff_frequency * 0.5
         
-        if num_players > 2:
-            bluff_chance *= 0.5
+        # Severely reduce bluffing in multi-way pots (8-player)
+        if num_players >= 7:
+            bluff_chance *= 0.08
+            fold_equity *= 0.35
+        elif num_players >= 5:
+            bluff_chance *= 0.20
+            fold_equity *= 0.50
+        elif num_players > 2:
+            bluff_chance *= 0.4
+            fold_equity *= 0.65
         
         if phase == "RIVER":
             bluff_chance *= 1.3
         
+        if fold_equity < 0.4:
+            return False
+        
         import random
         return random.random() < bluff_chance
+    
+    def analyze_board_texture(self, community_cards: List[str]) -> Dict:
+        if len(community_cards) < 3:
+            return {"texture": "unknown", "wetness": 0.5, "paired": False}
+        
+        ranks = [c[0] for c in community_cards]
+        suits = [c[1] for c in community_cards]
+        
+        suit_counts = {}
+        for s in suits:
+            suit_counts[s] = suit_counts.get(s, 0) + 1
+        
+        flush_draw = max(suit_counts.values()) >= 3
+        
+        rank_counts = {}
+        for r in ranks:
+            rank_counts[r] = rank_counts.get(r, 0) + 1
+        paired = max(rank_counts.values()) >= 2
+        
+        rank_values = []
+        for r in ranks:
+            if r == 'A': rank_values.append(14)
+            elif r == 'K': rank_values.append(13)
+            elif r == 'Q': rank_values.append(12)
+            elif r == 'J': rank_values.append(11)
+            elif r == 'T': rank_values.append(10)
+            else: rank_values.append(int(r))
+        
+        rank_values.sort()
+        straight_draw = False
+        if len(rank_values) >= 3:
+            if rank_values[-1] - rank_values[0] <= 4:
+                straight_draw = True
+        
+        wetness = 0.3
+        if flush_draw: wetness += 0.3
+        if straight_draw: wetness += 0.25
+        if paired: wetness += 0.15
+        
+        texture = "dry"
+        if wetness > 0.7:
+            texture = "wet"
+        elif wetness > 0.5:
+            texture = "medium"
+        
+        return {"texture": texture, "wetness": wetness, "paired": paired, "flush_draw": flush_draw, "straight_draw": straight_draw}
+    
+    def calculate_blockers(self, our_cards: List[str], board_texture: Dict) -> float:
+        blocker_value = 0.0
+        
+        for card in our_cards:
+            rank = card[0]
+            if rank in ['A', 'K']:
+                blocker_value += 0.15
+            elif rank in ['Q', 'J']:
+                blocker_value += 0.08
+        
+        return min(blocker_value, 0.3)
     
     def get_position_multiplier(self, position: str) -> float:
         multipliers = {
@@ -384,50 +549,68 @@ class DecisionEngine:
             return 1.0
         return to_call / (pot + to_call)
 
-    def plan_multi_street(self, strength: float, phase: str, pot: int, stack_size: int) -> Dict:
+    def plan_multi_street(self, strength: float, phase: str, pot: int, stack_size: int, draw_potential: float = 0.0) -> Dict:
         streets = ["FLOP", "TURN", "RIVER"]
         current_idx = streets.index(phase) if phase in streets else 0
+        
+        remaining_streets = len(streets) - current_idx - 1
         
         plan = {
             "current_street": phase,
             "remaining_streets": streets[current_idx + 1:],
+            "pot_commitment": 0.0,
+            "future_action_cost": 0.0,
             "street_strategy": {}
         }
         
-        for future_street in plan["remaining_streets"]:
-            improvement_factor = 1.05 if strength < 0.5 else 1.02
+        expected_pot_growth = pot * (0.5 ** remaining_streets)
+        future_bet_size = pot * 0.65
+        plan["future_action_cost"] = future_bet_size * remaining_streets
+        plan["pot_commitment"] = (pot + plan["future_action_cost"]) / max(stack_size, 1)
+        
+        for i, future_street in enumerate(plan["remaining_streets"]):
+            if draw_potential > 0.2 and i == 0:
+                improvement_factor = 1.0 + (draw_potential * 0.8)
+            else:
+                improvement_factor = 1.02 if strength < 0.5 else 1.01
+            
             future_strength = min(strength * improvement_factor, 0.95)
             
             plan["street_strategy"][future_street] = {
                 "expected_strength": future_strength,
-                "check_if_weak": future_strength < 0.4,
-                "value_bet_if_strong": future_strength > 0.65,
-                "fold_if_faced_with_big_bet": future_strength < 0.25
+                "should_bet": future_strength > 0.60,
+                "should_check": 0.35 < future_strength < 0.60,
+                "should_fold_to_bet": future_strength < 0.35,
+                "commit_stack": future_strength > 0.80 and plan["pot_commitment"] < 0.7
             }
         
         return plan
 
     def balanced_action(self, strength: float, hand_type: str, phase: str, opponent_model: Dict) -> str:
         if strength >= 0.75:
-            if random.random() < 0.8:
+            if random.random() < 0.85:
                 return "raise"
             else:
                 return "call"
         elif strength >= 0.5:
-            if random.random() < self.bluff_frequency:
+            rand_val = random.random()
+            if rand_val < self.bluff_frequency:
                 return "raise"
+            elif rand_val < 0.7:
+                return "call"
             else:
                 return "call"
         elif strength >= 0.3:
-            if random.random() < 0.3:
+            if random.random() < 0.25:
                 return "raise"
             else:
                 return "call"
         else:
+            if random.random() < 0.05:
+                return "raise"
             return "fold"
 
     def position_adjusted_raise(self, pot: int, position: str, strength: float) -> int:
-        """Calculate position-aware raise sizing"""
         base_raise = pot
         position_multiplier = self.get_position_multiplier(position)
         strength_multiplier = 1.5 + (strength * 1.5)  # 1.5x to 3x pot

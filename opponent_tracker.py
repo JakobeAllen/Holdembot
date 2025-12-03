@@ -1,4 +1,4 @@
-from typing import Dict, List
+﻿from typing import Dict, List
 from collections import defaultdict
 
 class OpponentTracker:
@@ -26,11 +26,20 @@ class OpponentTracker:
             "bet_sizes": [],
             "street_aggression": {"FLOP": 0, "TURN": 0, "RIVER": 0},
             "street_calls": {"FLOP": 0, "TURN": 0, "RIVER": 0},
-            "street_folds": {"FLOP": 0, "TURN": 0, "RIVER": 0}
+            "street_folds": {"FLOP": 0, "TURN": 0, "RIVER": 0},
+            "fold_to_aggression": 0,
+            "showdown_strength": [],
+            "river_bluffs": 0,
+            "last_actions": [],
+            "small_bets": [],
+            "medium_bets": [],
+            "large_bets": [],
+            "overbet_count": 0
         })
         
         self.last_aggressor = None
         self.last_phase = None
+        self.hand_history = defaultdict(list)
     
     def observe_state(self, state: Dict, players: List[Dict]):
         # Update opponent models
@@ -48,11 +57,22 @@ class OpponentTracker:
         if current_player:
             self.last_aggressor = current_player
     
-    def record_action(self, player_id: str, action: str, amount: int = 0, phase: str = "UNKNOWN"):
+    def record_action(self, player_id: str, action: str, amount: int = 0, phase: str = "UNKNOWN", pot: int = 0):
         stats = self.player_stats[player_id]
 
         if amount > 0:
             stats["bet_sizes"].append(amount)
+            
+            if pot > 0:
+                bet_ratio = amount / pot
+                if bet_ratio < 0.4:
+                    stats["small_bets"].append(amount)
+                elif bet_ratio < 0.8:
+                    stats["medium_bets"].append(amount)
+                elif bet_ratio < 1.5:
+                    stats["large_bets"].append(amount)
+                else:
+                    stats["overbet_count"] += 1
 
         if phase in ["FLOP", "TURN", "RIVER"]:
             if action in ["raise", "bet"]:
@@ -293,7 +313,85 @@ class OpponentTracker:
             adjustments["bluff_frequency"] = 0.8
         elif player_type == "Fish":
             adjustments["fold_equity"] = 0.3
-            adjustments["bluff_frequency"] = 0.2
-            adjustments["bet_sizing_multiplier"] = 1.2
+    
+    def detect_bluff_likelihood(self, opponent_id: str, phase: str, bet_size: int, pot: int) -> float:
+        stats = self.player_stats.get(opponent_id, {})
         
-        return adjustments
+        if stats["hands_played"] < 10:
+            return 0.5
+        
+        aggression = stats.get("aggression_factor", 1.0)
+        fold_to_agg = stats.get("fold_to_aggression", 0)
+        street_agg = stats.get("street_aggression", {}).get(phase, 0)
+        street_total = street_agg + stats.get("street_calls", {}).get(phase, 0) + stats.get("street_folds", {}).get(phase, 0)
+        
+        bluff_score = 0.0
+        
+        if aggression > 2.5:
+            bluff_score += 0.3
+        
+        if phase == "RIVER" and bet_size > pot * 0.8:
+            bluff_score += 0.25
+        
+        if street_total > 0 and (street_agg / street_total) > 0.6:
+            bluff_score += 0.2
+        
+        if fold_to_agg > 5:
+            bluff_score += 0.15
+        
+        return min(bluff_score, 0.9)
+    
+    def get_opponent_range(self, opponent_id: str) -> str:
+        stats = self.player_stats.get(opponent_id, {})
+        player_type = self.classify_player(stats)
+        
+        if player_type in ["TAG", "rock", "nit"]:
+            return 'tight'
+        elif player_type in ["LAG", "maniac"]:
+            return 'aggressive'
+        elif player_type == "fish":
+            return 'loose'
+        else:
+            return 'random'
+    
+    def analyze_bet_sizing(self, opponent_id: str, current_bet: int, pot: int) -> Dict:
+        stats = self.player_stats.get(opponent_id, {})
+        
+        if not stats["bet_sizes"]:
+            return {"strength_signal": "unknown", "likely_bluff": 0.5}
+        
+        bet_ratio = current_bet / max(pot, 1)
+        overbet_frequency = stats["overbet_count"] / max(len(stats["bet_sizes"]), 1)
+        
+        result = {"strength_signal": "medium", "likely_bluff": 0.5}
+        
+        if bet_ratio > 1.2 and overbet_frequency > 0.3:
+            result["strength_signal"] = "polarized"
+            result["likely_bluff"] = 0.6
+        elif bet_ratio < 0.4 and len(stats["small_bets"]) > 5:
+            result["strength_signal"] = "weak_or_draw"
+            result["likely_bluff"] = 0.4
+        elif bet_ratio > 0.8:
+            result["strength_signal"] = "strong"
+            result["likely_bluff"] = 0.3
+        
+        return result
+    
+    def get_showdown_tendency(self, opponent_id: str) -> Dict:
+        stats = self.player_stats.get(opponent_id, {})
+        showdowns = stats.get("showdown_strength", [])
+        
+        if len(showdowns) < 5:
+            return {"avg_strength": 0.5, "tendency": "unknown"}
+        
+        avg_strength = sum(showdowns) / len(showdowns)
+        
+        if avg_strength > 0.7:
+            tendency = "tight_showdown"
+        elif avg_strength < 0.4:
+            tendency = "loose_showdown"
+        else:
+            tendency = "balanced"
+        
+        return {"avg_strength": avg_strength, "tendency": tendency, "sample_size": len(showdowns)}
+

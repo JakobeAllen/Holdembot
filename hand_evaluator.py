@@ -29,22 +29,22 @@ class HandEvaluator:
     }
     
     EARLY_POSITION_RANGE = {
-        'AA', 'KK', 'QQ', 'JJ', 'TT', '99',
-        'AKs', 'AKo', 'AQs', 'AQo', 'AJs',
-        'KQs'
+        'AA', 'KK', 'QQ', 'JJ', 'TT', '99', '88', '77', '66', '55',  # All pocket pairs 55+
+        'AKs', 'AKo', 'AQs', 'AQo', 'AJs', 'AJo',  # Premium aces
+        'KQs', 'KQo'  # Strong kings
     }
     
     MIDDLE_POSITION_RANGE = EARLY_POSITION_RANGE | {
-        '88', '77',
-        'AJo', 'ATs', 'A9s',
-        'KJs', 'KQo', 'KTs',
-        'QJs', 'QTs',
-        'JTs'
+        '44', '33', '22',  # Small pairs for set mining
+        'ATs', 'A9s',  # More suited aces
+        'KJs', 'KTs', 'KJo',  # More kings
+        'QJs', 'QTs',  # Strong queens
+        'JTs'  # Suited connectors
     }
     
     LATE_POSITION_RANGE = MIDDLE_POSITION_RANGE | {
         '66', '55', '44', '33', '22',
-        'A8s', 'A7s', 'A6s', 'A5s', 'A4s', 'A3s', 'A2s',
+        'A8s', 'A7s', 'A6s', 'A5s', 'A4s',
         'ATo', 'A9o',
         'K9s', 'Q9s', 'J9s', 'T9s',
         'QJo', 'JTo',
@@ -144,7 +144,7 @@ class HandEvaluator:
         # Determine position range
         if position == 0:  # Early position (first to act)
             if facing_raise:
-                # Tighter range when facing raise (top 10%)
+                # Defend with top 10% when facing raise
                 playable_range = {h for h in self.EARLY_POSITION_RANGE 
                                  if h in ['AA', 'KK', 'QQ', 'JJ', 'AKs', 'AKo', 'AQs']}
             else:
@@ -152,43 +152,31 @@ class HandEvaluator:
                 
         elif position == 1:  # Middle position
             if facing_raise:
-                # Defend with top 20%
-                playable_range = self.EARLY_POSITION_RANGE | {'88', '77', 'AJo', 'ATs', 'KQs'}
+                # Defend with top 15%
+                playable_range = self.EARLY_POSITION_RANGE | {'88', 'AJo', 'ATs'}
             else:
                 playable_range = self.MIDDLE_POSITION_RANGE
                 
         else:  # Late position (button)
             if facing_raise:
-                # Defend with top 30%
-                playable_range = self.MIDDLE_POSITION_RANGE | {'66', '55', 'A9s', 'KJs', 'QJs'}
+                # Defend with top 22%
+                playable_range = self.MIDDLE_POSITION_RANGE | {'66', '55', 'A9o', 'K9s'}
             else:
                 playable_range = self.LATE_POSITION_RANGE
         
         return hand_notation in playable_range
     
     def get_position_multiplier(self, position: int, num_players: int = 3) -> float:
-        """
-        Get strength multiplier based on position.
-        Late position = more valuable, early position = less valuable
-        
-        Args:
-            position: 0=early, 1=middle, 2=late
-            num_players: Total players
-        
-        Returns:
-            Multiplier for hand strength (0.85 to 1.15)
-        """
         if num_players == 3:
             multipliers = {
-                0: 0.85,  # Early position (first to act) - weakest
-                1: 1.00,  # Middle position - neutral
-                2: 1.15   # Late position (button) - strongest
+                0: 0.82,
+                1: 1.00,
+                2: 1.22
             }
             return multipliers.get(position, 1.0)
         else:
-            # For other player counts, interpolate
             position_ratio = position / max(num_players - 1, 1)
-            return 0.85 + (0.30 * position_ratio)
+            return 0.82 + (0.40 * position_ratio)
     
     def evaluate_preflop(self, hole_cards: List[str]) -> Dict:
         if len(hole_cards) != 2:
@@ -467,14 +455,56 @@ class HandEvaluator:
         if len(card) >= 2:
             return card[0], card[1]
         return 'X', 'x'
+    
+    def _sample_from_range(self, range_hands: List[str], available_cards: List[Tuple], used_cards: set) -> List[Tuple]:
+        attempts = 0
+        while attempts < 50:
+            hand_notation = random.choice(range_hands)
+            
+            if len(hand_notation) == 2:
+                rank = hand_notation[0]
+                cards = [(rank, s) for s in 'hdcs' if (rank, s) not in used_cards]
+                if len(cards) >= 2:
+                    return random.sample(cards, 2)
+            else:
+                rank1, rank2 = hand_notation[0], hand_notation[1]
+                suited = hand_notation[2] if len(hand_notation) == 3 else None
+                
+                if suited == 's':
+                    for suit in 'hdcs':
+                        if (rank1, suit) not in used_cards and (rank2, suit) not in used_cards:
+                            return [(rank1, suit), (rank2, suit)]
+                elif suited == 'o':
+                    suits1 = [s for s in 'hdcs' if (rank1, s) not in used_cards]
+                    suits2 = [s for s in 'hdcs' if (rank2, s) not in used_cards]
+                    if suits1 and suits2:
+                        s1 = random.choice(suits1)
+                        s2 = random.choice([s for s in suits2 if s != s1])
+                        if s2:
+                            return [(rank1, s1), (rank2, s2)]
+            attempts += 1
+        
+        if len(available_cards) >= 2:
+            return random.sample(available_cards, 2)
+        return None
 
-    def monte_carlo_equity(self, hole_cards: List[Tuple], community_cards: List[Tuple], num_opponents: int = 2, simulations: int = 1000) -> float:
+    def monte_carlo_equity(self, hole_cards: List[Tuple], community_cards: List[Tuple], num_opponents: int = 2, simulations: int = 1000, opponent_range: str = 'random') -> float:
         if not hole_cards or len(hole_cards) != 2:
             return 0.0
         
         all_cards = {(r, s) for r in '23456789TJQKA' for s in 'hdcs'}
         used_cards = set(hole_cards) | set(community_cards)
         remaining_cards = list(all_cards - used_cards)
+        
+        # Build weighted opponent hand range
+        if opponent_range == 'tight':
+            range_hands = ['AA', 'KK', 'QQ', 'JJ', 'TT', '99', 'AKs', 'AKo', 'AQs', 'AQo']
+        elif opponent_range == 'loose':
+            range_hands = list(self.LATE_POSITION_RANGE)
+        elif opponent_range == 'aggressive':
+            range_hands = list(self.MIDDLE_POSITION_RANGE)
+        else:
+            range_hands = None
         
         wins = 0
         for _ in range(simulations):
@@ -488,12 +518,18 @@ class HandEvaluator:
             my_hand = list(hole_cards) + final_board
             my_rank = self.best_five_card_hand(my_hand)
             
-            opponent_cards = random.sample(remaining_cards, min(2 * num_opponents, len(remaining_cards)))
             opponent_win = False
-            
             for i in range(num_opponents):
-                if i * 2 + 1 < len(opponent_cards):
-                    opp_hand = [opponent_cards[i*2], opponent_cards[i*2+1]] + final_board
+                if range_hands:
+                    opp_hole = self._sample_from_range(range_hands, remaining_cards, used_cards)
+                else:
+                    if len(remaining_cards) >= 2:
+                        opp_hole = random.sample(remaining_cards, 2)
+                    else:
+                        continue
+                
+                if opp_hole:
+                    opp_hand = opp_hole + final_board
                     opp_rank = self.best_five_card_hand(opp_hand)
                     if opp_rank > my_rank:
                         opponent_win = True

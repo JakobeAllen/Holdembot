@@ -82,13 +82,13 @@ def calculate_effective_stack(our_chips: int, opponent_chips: int) -> int:
 
 def get_spr_adjusted_bet_size(spr: float, pot: int, hand_strength: float) -> int:
     if spr < 2:
-        return int(pot * 0.8)
+        return int(pot * 1.0)
     elif spr < 6:
-        return int(pot * 0.65)
+        return int(pot * 0.85)
     elif spr < 10:
         if hand_strength > 0.75:
-            return int(pot * 0.55)
+            return int(pot * 0.75)
         else:
-            return int(pot * 0.4)
+            return int(pot * 0.55)
     else:
-        return int(pot * 0.35)
+        return int(pot * 0.60)

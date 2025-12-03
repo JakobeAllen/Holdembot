@@ -63,8 +63,7 @@ class PokerTestServer:
     
     async def simulate_game(self, websocket, client_id, player_name):
         player_chips = 1000
-        opp1_chips = 1000
-        opp2_chips = 1000
+        opponent_chips = [1000, 1000, 1000, 1000, 1000, 1000, 1000]
         
         for hand_num in range(1, 1001):
             print(f"\nHand #{hand_num}")
@@ -73,25 +72,37 @@ class PokerTestServer:
             if player_chips < 10:
                 print(f"❌ {player_name} has {player_chips} chips (below 10) - disconnecting")
                 break
-            if opp1_chips < 10:
-                print(f"❌ Opponent1 has {opp1_chips} chips (below 10) - removing from game")
-                break
-            if opp2_chips < 10:
-                print(f"❌ Opponent2 has {opp2_chips} chips (below 10) - removing from game")
+            
+            active_opponents = [i for i, chips in enumerate(opponent_chips) if chips >= 10]
+            if len(active_opponents) == 0:
+                print(f"🏆 {player_name} WINS THE TOURNAMENT!")
                 break
             
             hole_cards = self.deal_cards(2, strong=False)
-            opp1_cards = self.deal_cards(2)
-            opp2_cards = self.deal_cards(2)
+            opponent_cards = [self.deal_cards(2) for _ in range(7)]
             
             small_blind = 5
             big_blind = 10
             
-            opp1_chips -= small_blind
-            opp2_chips -= big_blind
-            pot = small_blind + big_blind
+            # Cap blind deductions to prevent negative chips
+            sb_amount = min(small_blind, max(0, opponent_chips[0]))
+            bb_amount = min(big_blind, max(0, opponent_chips[1]))
+            opponent_chips[0] -= sb_amount
+            opponent_chips[1] -= bb_amount
+            pot = sb_amount + bb_amount
             
             print(f"💰 Blinds posted: SB={small_blind}, BB={big_blind}, Pot={pot}")
+
+            players_list = [{'id': player_name, 'chips': player_chips, 'bet': 0, 'folded': False, 'position': 0, 'cards': hole_cards}]
+            for i in range(7):
+                players_list.append({
+                    'id': f'Opponent{i+1}',
+                    'chips': opponent_chips[i],
+                    'bet': small_blind if i == 0 else (big_blind if i == 1 else 0),
+                    'folded': False,
+                    'position': i+1,
+                    'cards': opponent_cards[i]
+                })
 
             await websocket.send(json.dumps({
                 'type': 'state',
@@ -102,11 +113,7 @@ class PokerTestServer:
                 'cards': hole_cards,
                 'communityCards': [],
                 'currentPlayer': player_name,
-                'players': [
-                    {'id': player_name, 'chips': player_chips, 'bet': 0, 'folded': False, 'position': 0, 'cards': hole_cards},
-                    {'id': 'Opponent1', 'chips': opp1_chips, 'bet': small_blind, 'folded': False, 'position': 1, 'cards': opp1_cards},
-                    {'id': 'Opponent2', 'chips': opp2_chips, 'bet': big_blind, 'folded': False, 'position': 2, 'cards': opp2_cards}
-                ]
+                'players': players_list
             }))
 
             try:
@@ -118,8 +125,9 @@ class PokerTestServer:
                 
                 if bot_action == 'fold':
                     print("Bot folded, opponents win pot")
-                    opp1_chips += pot // 2
-                    opp2_chips += pot // 2
+                    share = pot // len(active_opponents)
+                    for i in active_opponents:
+                        opponent_chips[i] += share
                     continue
                 elif bot_action == 'call':
                     call_amount = big_blind
@@ -132,17 +140,19 @@ class PokerTestServer:
                     pot += raise_amount
                     print(f"Bot raises to ${raise_amount}, pot now ${pot}")
             except asyncio.TimeoutError:
-                print("⏱️ Bot timeout - defaulting to fold (official rule)")
-                opp1_chips += pot // 2
-                opp2_chips += pot // 2
+                print("⏱️ Bot timeout - defaulting to fold")
+                share = pot // len(active_opponents)
+                for i in active_opponents:
+                    opponent_chips[i] += share
                 continue
 
-            players_in_hand = {player_name: True, 'Opponent1': True, 'Opponent2': True}
+            players_in_hand = {player_name: True}
+            for i in range(7):
+                players_in_hand[f'Opponent{i+1}'] = True
             
-            opponent_types = {
-                'Opponent1': random.choice(['TAG', 'LAG', 'Fish', 'Rock']),
-                'Opponent2': random.choice(['TAG', 'LAG', 'Fish', 'Rock'])
-            }
+            opponent_types = {}
+            for i in range(7):
+                opponent_types[f'Opponent{i+1}'] = random.choice(['TAG', 'LAG', 'Fish', 'Rock'])
             
             # Smarter opponent decision logic with personality types
             def opponent_action(cards, phase, position, opponent_type, pot_odds=0.3):
@@ -203,16 +213,26 @@ class PokerTestServer:
                     else:
                         return 'fold'
 
-            opp1_action = opponent_action(opp1_cards, 'PREFLOP', 'middle', opponent_types['Opponent1'])
-            opp2_action = opponent_action(opp2_cards, 'PREFLOP', 'late', opponent_types['Opponent2'])
-            if opp1_action == 'fold':
-                players_in_hand['Opponent1'] = False
-            if opp2_action == 'fold':
-                players_in_hand['Opponent2'] = False
-            print(f"Opponent1 ({opponent_types['Opponent1']}) preflop action: {opp1_action}")
-            print(f"Opponent2 ({opponent_types['Opponent2']}) preflop action: {opp2_action}")
+            for i in range(7):
+                pos = 'early' if i < 3 else ('middle' if i < 5 else 'late')
+                opp_action = opponent_action(opponent_cards[i], 'PREFLOP', pos, opponent_types[f'Opponent{i+1}'])
+                if opp_action == 'fold':
+                    players_in_hand[f'Opponent{i+1}'] = False
+                print(f"Opponent{i+1} ({opponent_types[f'Opponent{i+1}']}) preflop: {opp_action}")
             
             flop = self.deal_cards(3)
+            
+            players_list = [{'id': player_name, 'chips': player_chips, 'bet': 0, 'folded': False, 'position': 0, 'cards': hole_cards}]
+            for i in range(7):
+                players_list.append({
+                    'id': f'Opponent{i+1}',
+                    'chips': opponent_chips[i],
+                    'bet': 0,
+                    'folded': not players_in_hand[f'Opponent{i+1}'],
+                    'position': i+1,
+                    'cards': opponent_cards[i]
+                })
+            
             await websocket.send(json.dumps({
                 'type': 'state',
                 'hand': hand_num,
@@ -222,22 +242,16 @@ class PokerTestServer:
                 'cards': hole_cards,
                 'communityCards': flop,
                 'currentPlayer': player_name,
-                'players': [
-                    {'id': player_name, 'chips': player_chips, 'bet': 0, 'folded': False, 'position': 0, 'cards': hole_cards},
-                    {'id': 'Opponent1', 'chips': opp1_chips, 'bet': 0, 'folded': False, 'position': 1, 'cards': opp1_cards},
-                    {'id': 'Opponent2', 'chips': opp2_chips, 'bet': 0, 'folded': False, 'position': 2, 'cards': opp2_cards}
-                ]
+                'players': players_list
             }))
-            if players_in_hand['Opponent1']:
-                opp1_action = opponent_action(opp1_cards, 'FLOP', 'middle', opponent_types['Opponent1'])
-                if opp1_action == 'fold':
-                    players_in_hand['Opponent1'] = False
-                print(f"Opponent1 ({opponent_types['Opponent1']}) flop action: {opp1_action}")
-            if players_in_hand['Opponent2']:
-                opp2_action = opponent_action(opp2_cards, 'FLOP', 'late', opponent_types['Opponent2'])
-                if opp2_action == 'fold':
-                    players_in_hand['Opponent2'] = False
-                print(f"Opponent2 ({opponent_types['Opponent2']}) flop action: {opp2_action}")
+            
+            for i in range(7):
+                if players_in_hand[f'Opponent{i+1}']:
+                    pos = 'early' if i < 3 else ('middle' if i < 5 else 'late')
+                    opp_action = opponent_action(opponent_cards[i], 'FLOP', pos, opponent_types[f'Opponent{i+1}'])
+                    if opp_action == 'fold':
+                        players_in_hand[f'Opponent{i+1}'] = False
+                    print(f"Opponent{i+1} ({opponent_types[f'Opponent{i+1}']}) flop: {opp_action}")
             
             try:
                 action_msg = await asyncio.wait_for(websocket.recv(), timeout=10.0)
@@ -247,6 +261,18 @@ class PokerTestServer:
                 print("⏱️ Bot took too long")
             
             turn = self.deal_cards(1)
+            
+            players_list = [{'id': player_name, 'chips': player_chips, 'bet': 0, 'folded': False, 'position': 0, 'cards': hole_cards}]
+            for i in range(7):
+                players_list.append({
+                    'id': f'Opponent{i+1}',
+                    'chips': opponent_chips[i],
+                    'bet': 0,
+                    'folded': not players_in_hand[f'Opponent{i+1}'],
+                    'position': i+1,
+                    'cards': opponent_cards[i]
+                })
+            
             await websocket.send(json.dumps({
                 'type': 'state',
                 'hand': hand_num,
@@ -256,22 +282,16 @@ class PokerTestServer:
                 'cards': hole_cards,
                 'communityCards': flop + turn,
                 'currentPlayer': player_name,
-                'players': [
-                    {'id': player_name, 'chips': player_chips, 'bet': 0, 'folded': False, 'position': 0, 'cards': hole_cards},
-                    {'id': 'Opponent1', 'chips': opp1_chips, 'bet': 0, 'folded': False, 'position': 1, 'cards': opp1_cards},
-                    {'id': 'Opponent2', 'chips': opp2_chips, 'bet': 0, 'folded': False, 'position': 2, 'cards': opp2_cards}
-                ]
+                'players': players_list
             }))
-            if players_in_hand['Opponent1']:
-                opp1_action = opponent_action(opp1_cards, 'TURN', 'middle', opponent_types['Opponent1'])
-                if opp1_action == 'fold':
-                    players_in_hand['Opponent1'] = False
-                print(f"Opponent1 ({opponent_types['Opponent1']}) turn action: {opp1_action}")
-            if players_in_hand['Opponent2']:
-                opp2_action = opponent_action(opp2_cards, 'TURN', 'late', opponent_types['Opponent2'])
-                if opp2_action == 'fold':
-                    players_in_hand['Opponent2'] = False
-                print(f"Opponent2 ({opponent_types['Opponent2']}) turn action: {opp2_action}")
+            
+            for i in range(7):
+                if players_in_hand[f'Opponent{i+1}']:
+                    pos = 'early' if i < 3 else ('middle' if i < 5 else 'late')
+                    opp_action = opponent_action(opponent_cards[i], 'TURN', pos, opponent_types[f'Opponent{i+1}'])
+                    if opp_action == 'fold':
+                        players_in_hand[f'Opponent{i+1}'] = False
+                    print(f"Opponent{i+1} ({opponent_types[f'Opponent{i+1}']}) turn: {opp_action}")
             
             try:
                 action_msg = await asyncio.wait_for(websocket.recv(), timeout=10.0)
@@ -281,6 +301,18 @@ class PokerTestServer:
                 print("⏱️ Bot took too long")
             
             river = self.deal_cards(1)
+            
+            players_list = [{'id': player_name, 'chips': player_chips, 'bet': 0, 'folded': False, 'position': 0, 'cards': hole_cards}]
+            for i in range(7):
+                players_list.append({
+                    'id': f'Opponent{i+1}',
+                    'chips': opponent_chips[i],
+                    'bet': 0,
+                    'folded': not players_in_hand[f'Opponent{i+1}'],
+                    'position': i+1,
+                    'cards': opponent_cards[i]
+                })
+            
             await websocket.send(json.dumps({
                 'type': 'state',
                 'hand': hand_num,
@@ -290,22 +322,16 @@ class PokerTestServer:
                 'cards': hole_cards,
                 'communityCards': flop + turn + river,
                 'currentPlayer': player_name,
-                'players': [
-                    {'id': player_name, 'chips': player_chips, 'bet': 0, 'folded': False, 'position': 0, 'cards': hole_cards},
-                    {'id': 'Opponent1', 'chips': opp1_chips, 'bet': 0, 'folded': False, 'position': 1, 'cards': opp1_cards},
-                    {'id': 'Opponent2', 'chips': opp2_chips, 'bet': 0, 'folded': False, 'position': 2, 'cards': opp2_cards}
-                ]
+                'players': players_list
             }))
-            if players_in_hand['Opponent1']:
-                opp1_action = opponent_action(opp1_cards, 'RIVER', 'middle', opponent_types['Opponent1'])
-                if opp1_action == 'fold':
-                    players_in_hand['Opponent1'] = False
-                print(f"Opponent1 ({opponent_types['Opponent1']}) river action: {opp1_action}")
-            if players_in_hand['Opponent2']:
-                opp2_action = opponent_action(opp2_cards, 'RIVER', 'late', opponent_types['Opponent2'])
-                if opp2_action == 'fold':
-                    players_in_hand['Opponent2'] = False
-                print(f"Opponent2 ({opponent_types['Opponent2']}) river action: {opp2_action}")
+            
+            for i in range(7):
+                if players_in_hand[f'Opponent{i+1}']:
+                    pos = 'early' if i < 3 else ('middle' if i < 5 else 'late')
+                    opp_action = opponent_action(opponent_cards[i], 'RIVER', pos, opponent_types[f'Opponent{i+1}'])
+                    if opp_action == 'fold':
+                        players_in_hand[f'Opponent{i+1}'] = False
+                    print(f"Opponent{i+1} ({opponent_types[f'Opponent{i+1}']}) river: {opp_action}")
             
             try:
                 action_msg = await asyncio.wait_for(websocket.recv(), timeout=10.0)
@@ -325,15 +351,11 @@ class PokerTestServer:
                 active_players.append((player_name, hole_cards, bot_strength['strength']))
                 print(f"🃏 {player_name} cards: {hole_cards} - Strength: {bot_strength['strength']:.3f} ({bot_strength['hand_type']})")
             
-            if players_in_hand['Opponent1']:
-                opp1_strength = evaluator.evaluate_hand(opp1_cards, final_board)
-                active_players.append(('Opponent1', opp1_cards, opp1_strength['strength']))
-                print(f"🃏 Opponent1 cards: {opp1_cards} - Strength: {opp1_strength['strength']:.3f} ({opp1_strength['hand_type']})")
-            
-            if players_in_hand['Opponent2']:
-                opp2_strength = evaluator.evaluate_hand(opp2_cards, final_board)
-                active_players.append(('Opponent2', opp2_cards, opp2_strength['strength']))
-                print(f"🃏 Opponent2 cards: {opp2_cards} - Strength: {opp2_strength['strength']:.3f} ({opp2_strength['hand_type']})")
+            for i in range(7):
+                if players_in_hand[f'Opponent{i+1}']:
+                    opp_strength = evaluator.evaluate_hand(opponent_cards[i], final_board)
+                    active_players.append((f'Opponent{i+1}', opponent_cards[i], opp_strength['strength']))
+                    print(f"🃏 Opponent{i+1} cards: {opponent_cards[i]} - Strength: {opp_strength['strength']:.3f} ({opp_strength['hand_type']})")
             
             if active_players:
                 winner_name, winner_cards, winner_strength = max(active_players, key=lambda x: x[2])
@@ -342,14 +364,19 @@ class PokerTestServer:
                 
                 if winner_name == player_name:
                     player_chips += pot
-                elif winner_name == 'Opponent1':
-                    opp1_chips += pot
-                elif winner_name == 'Opponent2':
-                    opp2_chips += pot
+                else:
+                    for i in range(7):
+                        if winner_name == f'Opponent{i+1}':
+                            opponent_chips[i] += pot
+                            break
             else:
                 winner_name = player_name
                 winner_hand_info = {'hand_type': 'Default Win'}
                 player_chips += pot
+            
+            opponent_types_dict = {player_name: 'Bot'}
+            for i in range(7):
+                opponent_types_dict[f'Opponent{i+1}'] = opponent_types[f'Opponent{i+1}']
             
             await websocket.send(json.dumps({
                 'type': 'showdown',
@@ -358,15 +385,14 @@ class PokerTestServer:
                 'winning_hand': winner_hand_info.get('hand_type', 'Best Hand'),
                 'board': final_board,
                 'player_cards': hole_cards,
-                'opponent_types': {
-                    player_name: 'Bot',
-                    'Opponent1': opponent_types['Opponent1'],
-                    'Opponent2': opponent_types['Opponent2']
-                }
+                'opponent_types': opponent_types_dict
             }))
             
             print(f"✅ Hand #{hand_num} complete")
-            print(f"💰 Chip counts: {player_name}={player_chips}, Opp1={opp1_chips}, Opp2={opp2_chips}\n")
+            chip_status = f"{player_name}={player_chips}"
+            for i in range(7):
+                chip_status += f", Opp{i+1}={opponent_chips[i]}"
+            print(f"💰 Chip counts: {chip_status}\n")
             # await asyncio.sleep(1)  # Removed for speed
         
         print(f"\n🎉 Test session complete for {player_name}")

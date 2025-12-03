@@ -68,6 +68,7 @@ class PokerBot:
             try:
                 async with websockets.connect(url) as ws:
                     retry_count = 0
+                    self.should_disconnect = False  # Reset disconnect flag on each connection
                     await self.send_message(ws, {"type": "join"})
                     print(f"✅ Joined table as {self.player}")
                     
@@ -223,6 +224,12 @@ class PokerBot:
             print(f"[DEBUG] make_decision: clean_players={clean_players}")
             opponent_profiles = self.opponent_tracker.get_opponent_profiles(clean_players)
             print(f"[DEBUG] make_decision: opponent_profiles={opponent_profiles}")
+            
+            for profile in opponent_profiles:
+                opponent_id = profile.get('id', '')
+                if opponent_id and opponent_id != self.player:
+                    opponent_range = self.opponent_tracker.get_opponent_range(opponent_id)
+                    profile['range'] = opponent_range
 
             all_chip_stacks = [p.get("chips", 0) for p in all_players if p.get("id") != ""]
             print(f"[DEBUG] make_decision: all_chip_stacks={all_chip_stacks}")
@@ -292,6 +299,15 @@ class PokerBot:
             return None
     
     def get_position(self, players: List[dict], our_player: dict) -> str:
+        """
+        Determine our position relative to button for 8-player games.
+        Position 0 = first to act preflop (worst position, tightest range)
+        Position 7 = last to act preflop (best position, widest range)
+        
+        Early: positions 0-2 (UTG, UTG+1, UTG+2)
+        Middle: positions 3-5 (MP1, MP2, HJ)
+        Late: positions 6-7 (CO, BTN)
+        """
         active_players = [p for p in players if not p.get("folded", False)]
         num_players = len(active_players)
         
@@ -301,17 +317,22 @@ class PokerBot:
         try:
             our_pos = our_player.get('position', -1)
             
-            if our_pos == 0:
-                return "late"
-            elif our_pos == 1:
-                return "early"
-            elif our_pos == 2:
-                return "middle"
-            else:
-                our_index = next(i for i, p in enumerate(active_players) if p.get("id") == self.player)
-                if our_index == 0:
+            # For 8-player games, divide into thirds
+            if num_players >= 7:
+                # Position 0-2: Early (UTG to UTG+2)
+                if our_pos <= 2:
+                    return "early"
+                # Position 3-5: Middle (MP1, MP2, Hijack)
+                elif our_pos <= 5:
+                    return "middle"
+                # Position 6-7: Late (Cutoff, Button)
+                else:
                     return "late"
-                elif our_index < num_players // 2:
+            # For 3-6 player games, use relative positioning
+            else:
+                if our_pos < num_players // 3:
+                    return "early"
+                elif our_pos < (2 * num_players) // 3:
                     return "middle"
                 else:
                     return "late"

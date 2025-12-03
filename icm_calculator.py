@@ -59,9 +59,13 @@ class ICMCalculator:
         return ev_call > current_equity
     
     def get_risk_adjustment_factor(self, our_chips: int, all_stacks: List[int]) -> float:
-        total_chips = sum(all_stacks)
+        # Filter out negative/invalid chip stacks
+        valid_stacks = [max(0, chips) for chips in all_stacks]
+        total_chips = sum(valid_stacks)
+        if total_chips == 0:
+            return 1.0
         our_pct = our_chips / total_chips
-        num_players = len(all_stacks)
+        num_players = len(valid_stacks)
         
         if num_players == len(self.payout_structure) + 1:
             return 0.7
