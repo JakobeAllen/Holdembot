@@ -93,7 +93,3 @@ docker run --rm poker-bot
 **Connection Issues**: Ensure server is running first  
 **Port Conflicts**: Kill process on port 8080  
 **Errors**: Check `bot_debug.log` for detailed diagnostics
-
-## License
-
-MIT License - See LICENSE file for details
