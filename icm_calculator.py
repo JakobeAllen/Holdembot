@@ -6,6 +6,10 @@ class ICMCalculator:
         self.payout_structure = payout_structure or [0.50, 0.30, 0.20]
     
     def calculate_icm_equity(self, our_chips: int, all_chip_stacks: List[int]) -> float:
+        # Safety check - ensure we have a list
+        if not isinstance(all_chip_stacks, list):
+            return 0.5
+        
         total_chips = sum(all_chip_stacks)
         if total_chips == 0:
             return 0.0

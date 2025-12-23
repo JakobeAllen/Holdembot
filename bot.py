@@ -53,6 +53,8 @@ class PokerBot:
         self.opponent_type_wins = {'TAG': 0, 'LAG': 0, 'Fish': 0, 'Rock': 0}
         self.opponent_type_hands = {'TAG': 0, 'LAG': 0, 'Fish': 0, 'Rock': 0}
         self.current_hand_was_bluff = False
+        self.last_counted_hand = -1
+        self.last_logged_hand = -1
         
         self.hand_history_file = open('hand_history.txt', 'a')
         self.current_hand_log = []
@@ -67,6 +69,22 @@ class PokerBot:
         return f"{self.server_url}/ws?apiKey={self.api_key}&table={self.table}&player={self.player}"
     
     async def connect_and_play(self):
+        # Reset stats at session start
+        self.hands_played = 0
+        self.hands_won = 0
+        self.showdowns_reached = 0
+        self.showdowns_won = 0
+        self.total_bets = 0
+        self.total_raises = 0
+        self.total_calls = 0
+        self.total_checks = 0
+        self.total_folds = 0
+        self.folds_preflop = 0
+        self.folds_postflop = 0
+        self.bluffs_attempted = 0
+        self.bluffs_successful = 0
+        self.last_counted_hand = -1  # Track which hand number we last counted
+        
         url = self.get_ws_url()
         print(f"🤖 Connecting to {url}")
         print(f"🎯 Player: {self.player} | Table: {self.table}")
@@ -387,6 +405,34 @@ class PokerBot:
         winning_hand = msg.get('winning_hand', '')
         opponent_types = msg.get('opponent_types', {})
         
+        # Get current hand number to avoid counting duplicates
+        hand_num = self.game_state.get('hand', 0)
+        
+        # Only count this showdown if we haven't counted this hand yet
+        if hand_num != self.last_counted_hand:
+            self.last_counted_hand = hand_num
+            self.hands_played += 1  # Increment hands_played ONCE per showdown
+            self.showdowns_reached += 1
+            
+            if winner == self.player:
+                self.hands_won += 1
+                self.showdowns_won += 1
+                self.largest_pot_won = max(self.largest_pot_won, pot)
+                
+                if self.current_hand_was_bluff:
+                    self.bluffs_successful += 1
+                
+                for opp_name, opp_type in opponent_types.items():
+                    if opp_name != self.player:
+                        self.opponent_type_wins[opp_type] = self.opponent_type_wins.get(opp_type, 0) + 1
+            else:
+                self.largest_pot_lost = max(self.largest_pot_lost, pot)
+            
+            for opp_name, opp_type in opponent_types.items():
+                if opp_name != self.player:
+                    self.opponent_type_hands[opp_type] = self.opponent_type_hands.get(opp_type, 0) + 1
+        
+        # Record opponent results (do this every message for tracking)
         for player in self.game_state.get("players", []):
             player_id = player.get("id")
             if player_id == self.player:
@@ -395,7 +441,9 @@ class PokerBot:
             chip_delta = pot if won else 0
             self.opponent_tracker.record_hand_result(player_id, won, chip_delta)
         
-        if self.current_hand_log:
+        # Write hand log (only once per hand)
+        if self.current_hand_log and hand_num != getattr(self, 'last_logged_hand', -1):
+            self.last_logged_hand = hand_num
             self.hand_history_file.write(f"\n=== Hand {self.hands_played} ===\n")
             for entry in self.current_hand_log:
                 self.hand_history_file.write(entry + "\n")
@@ -403,36 +451,18 @@ class PokerBot:
             self.hand_history_file.flush()
             self.current_hand_log = []
         
+        # Display showdown results (every message is fine for user feedback)
         print(f"\n{'='*60}")
         print(f"🎰 SHOWDOWN RESULTS")
         print(f"{'='*60}")
         
-        self.showdowns_reached += 1
-        
         if winner == self.player:
-            self.hands_won += 1
-            self.showdowns_won += 1
-            self.current_chips += pot
-            self.largest_pot_won = max(self.largest_pot_won, pot)
-            
-            if self.current_hand_was_bluff:
-                self.bluffs_successful += 1
-            
-            for opp_name, opp_type in opponent_types.items():
-                if opp_name != self.player:
-                    self.opponent_type_wins[opp_type] = self.opponent_type_wins.get(opp_type, 0) + 1
-            
             print(f"🏆 YOU WIN ${pot}!")
             print(f"✨ Winning hand: {winning_hand}")
             print(f"🎉 Congratulations!")
         else:
-            self.largest_pot_lost = max(self.largest_pot_lost, pot)
             print(f"😞 {winner} wins ${pot}")
             print(f"💔 Better luck next time!")
-        
-        for opp_name, opp_type in opponent_types.items():
-            if opp_name != self.player:
-                self.opponent_type_hands[opp_type] = self.opponent_type_hands.get(opp_type, 0) + 1
         
         self.current_hand_was_bluff = False
         
@@ -445,9 +475,9 @@ class PokerBot:
         passive_actions = self.total_calls + self.total_folds if (self.total_calls + self.total_folds) > 0 else 1
         aggression_factor = (self.total_bets + self.total_raises) / passive_actions
         
-        if (self.hands_played + 1) % 20 == 0:
-            print(f"\n📊 Session Stats (Hand {self.hands_played + 1}):")
-            print(f"   Hands Won: {self.hands_won}/{self.hands_played + 1} ({(self.hands_won/(self.hands_played + 1)*100):.1f}%)")
+        if self.hands_played % 20 == 0:
+            print(f"\n📊 Session Stats (Hand {self.hands_played}):")
+            print(f"   Hands Won: {self.hands_won}/{self.hands_played} ({(self.hands_won/max(1,self.hands_played)*100):.1f}%)")
             print(f"   Showdowns: {self.showdowns_won}/{self.showdowns_reached} ({(self.showdowns_won/max(1,self.showdowns_reached)*100):.1f}%)")
             print(f"   Bluffs: {self.bluffs_successful}/{self.bluffs_attempted} ({(self.bluffs_successful/max(1,self.bluffs_attempted)*100):.1f}%)")
             print(f"   Aggression: {aggression_factor:.2f}")
@@ -457,8 +487,6 @@ class PokerBot:
             print(f"   Largest Win: ${self.largest_pot_won} | Loss: ${self.largest_pot_lost}")
             self.print_opponent_stats()
             print(f"{'='*60}\n")
-        
-        self.hands_played += 1
         
         if self.current_chips >= self.starting_chips * 2:
             self.games_won += 1

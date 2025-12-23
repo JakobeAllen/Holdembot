@@ -57,9 +57,9 @@ class DecisionEngine:
         elif strategy_zone == "ORANGE":
             adjusted_strength *= 1.08
         elif strategy_zone == "YELLOW":
-            pass
+            adjusted_strength *= 1.05
         else:
-            adjusted_strength *= 0.95
+            adjusted_strength *= 1.0
         
         avg_aggression = 1.0
         avg_passivity = 1.0
@@ -83,7 +83,15 @@ class DecisionEngine:
         else:
             base_aggression = 1.6
         
-        if 'LAG' in opponent_types or 'maniac' in opponent_types:
+        if opponent_profiles and len(opponent_profiles) > 0:
+            total_agg_mult = sum([op.get('exploits', {}).get('aggression_mult', 1.0) for op in opponent_profiles])
+            total_bluff_mult = sum([op.get('exploits', {}).get('bluff_mult', 1.0) for op in opponent_profiles])
+            avg_agg_mult = total_agg_mult / len(opponent_profiles)
+            avg_bluff_mult = total_bluff_mult / len(opponent_profiles)
+            
+            self.aggression_factor = base_aggression * avg_agg_mult
+            self.bluff_frequency = 0.12 * avg_bluff_mult
+        elif 'LAG' in opponent_types or 'maniac' in opponent_types:
             self.aggression_factor = 1.1 if num_players <= 4 else 0.9
             self.bluff_frequency = 0.06 if num_players <= 4 else 0.03
         elif 'Rock' in opponent_types or avg_passivity > 1.2:
@@ -96,28 +104,29 @@ class DecisionEngine:
             self.aggression_factor = base_aggression + (avg_passivity - avg_aggression) * 0.15
             self.bluff_frequency = (0.12 + (0.25 - avg_vpip) * 0.08) if num_players <= 4 else 0.06
         
-        stack_multiplier = 1.0
-        if our_chips > 1500:
-            stack_multiplier = 1.10
-        elif our_chips < 500:
-            stack_multiplier = 0.90
+        if all_chip_stacks and len(all_chip_stacks) > 0:
+            avg_stack = sum(all_chip_stacks) / len(all_chip_stacks)
+            
+            if our_chips > avg_stack * 1.5:
+                self.aggression_factor *= 1.20
+            elif our_chips > avg_stack:
+                self.aggression_factor *= 1.10
+            elif our_chips < avg_stack * 0.5:
+                pass
+            else:
+                self.aggression_factor *= 1.05
         
-        self.aggression_factor *= stack_multiplier
-        self.aggression_factor = max(0.9, min(self.aggression_factor, 1.8))
-        self.bluff_frequency = max(0.03, min(self.bluff_frequency, 0.25))
+        self.aggression_factor = max(0.9, min(self.aggression_factor, 2.2))
+        self.bluff_frequency = max(0.03, min(self.bluff_frequency, 0.30))
 
 
-        import logging
-        logging.basicConfig(filename='bot_decisions.log', level=logging.INFO, format='%(asctime)s %(message)s')
-        logging.info(f"Phase: {phase}, Strength: {strength:.2f}, Pot: {pot}, ToCall: {to_call}, Position: {position}, Players: {num_players}, M-Ratio: {m_ratio:.1f}, Zone: {strategy_zone}, SPR: {spr:.1f}, ICM-Risk: {icm_risk_factor:.2f}, AggFactor: {self.aggression_factor:.2f}, BluffFreq: {self.bluff_frequency:.2f}")
+
 
         if all_chip_stacks and to_call >= our_chips * 0.5:
             should_call = self.icm.should_call_all_in(
-                pot, to_call, strength, our_chips, all_chip_stacks, m_ratio
+                our_chips, all_chip_stacks, pot, to_call, strength
             )
             if not should_call:
-                import logging
-                logging.info(f"ICM fold: strength={strength:.2f}, to_call={to_call}, chips={our_chips}, M={m_ratio:.1f}")
                 return {"action": "fold"}
         
         if phase == "PREFLOP":
@@ -125,7 +134,7 @@ class DecisionEngine:
                 adjusted_strength, hand_type, pot, to_call, our_chips,
                 position, num_players, pot_odds, strategy_zone, spr, m_ratio,
                 icm_risk_factor, all_chip_stacks, hand_cards, 
-                getattr(self, 'hand_evaluator', None)
+                getattr(self, 'hand_evaluator', None), opponent_profiles
             )
         else:
             hand_strength['community_cards'] = community_cards
@@ -152,25 +161,63 @@ class DecisionEngine:
                        num_players: int, pot_odds: float, strategy_zone: str,
                        spr: float, m_ratio: float, icm_risk_factor: float,
                        all_chip_stacks: List[int] = None, hand_cards: List[str] = None,
-                       hand_evaluator = None) -> Dict:
+                       hand_evaluator = None, opponent_profiles: List[Dict] = None) -> Dict:
         
         position_numeric = {"early": 0, "middle": 1, "late": 2, "heads-up": 2, "unknown": 1}.get(position, 1)
         
+        # Detect calling stations (loose passive players)
+        calling_station_count = 0
+        if opponent_profiles:
+            for op in opponent_profiles:
+                vpip = op.get('vpip', 0.3)
+                aggression = op.get('aggression', 1.0)
+                if vpip > 0.60 and aggression < 1.5:
+                    calling_station_count += 1
+        
+        # Loosen ranges against calling stations
         if hand_evaluator and hand_cards:
-            facing_raise = (to_call > 0)
+            # Only count as "facing raise" if to_call is more than BB (10 chips)
+            # This prevents treating BB posting as a raise
+            facing_raise = (to_call > 10)
             is_playable = hand_evaluator.is_playable_hand(
                 hand_cards, position_numeric, num_players, facing_raise
             )
+            print(f"[DEBUG] decide: is_playable={is_playable}, facing_raise={facing_raise}, position_numeric={position_numeric}, to_call={to_call}")
+            
+            # Play more hands against calling stations
+            if not is_playable and calling_station_count > 0:
+                if strength >= 0.35:  # Lower threshold
+                    is_playable = True
             
             if not is_playable:
-                import logging
-                logging.info(f"Fold: unplayable hand from {position}")
+                print(f"[DEBUG] decide: FOLDING because not playable")
                 if to_call > 0:
                     return {"action": "fold"}
                 else:
                     return {"action": "check"}
             
-            # Position multiplier already applied in main decide() method - don't double-apply
+            # Hand is playable - now decide action based on strength
+            # Strong hands (0.75+) handled later, medium/weak hands handled here
+            if is_playable and strength < 0.75:
+                print(f"[DEBUG] decide: PLAYABLE HAND (strength={strength}), position={position}, to_call={to_call}")
+                if to_call == 0:
+                    # No one has bet yet - RAISE to steal blinds
+                    if position == "late":
+                        raise_amount = int(pot * 2.5 + 40)
+                    elif position == "middle":
+                        raise_amount = int(pot * 2.0 + 30)
+                    else:  # early
+                        raise_amount = int(pot * 1.5 + 25)
+                    print(f"[DEBUG] decide: RAISING (no bet yet), amount={min(raise_amount, our_chips)}")
+                    return {"action": "raise", "amount": min(raise_amount, our_chips)}
+                elif to_call <= pot * 0.8:
+                    # Reasonable bet to call - CALL to see flop with speculative hands
+                    print(f"[DEBUG] decide: CALLING (reasonable bet)")
+                    return {"action": "call"}
+                else:
+                    # Large bet - fold marginal hands
+                    print(f"[DEBUG] decide: FOLDING (large bet vs playable hand)")
+                    return {"action": "fold"}
         
         if strategy_zone == "RED":
             if strength >= 0.45:
@@ -195,84 +242,112 @@ class DecisionEngine:
             else:
                 return {"action": "check"}
         
-        if strength >= 0.90:
+        facing_raise = to_call > 0 and to_call < our_chips
+        if facing_raise and opponent_profiles and strength >= 0.40 and strength < 0.70:
+            avg_bluff_mult = sum([op.get('exploits', {}).get('bluff_mult', 1.0) for op in opponent_profiles]) / len(opponent_profiles)
+            
+            # Don't bluff calling stations (but still 3-bet more)
+            if calling_station_count > 0:
+                threeBet_freq = 0.08  # Still 3-bet sometimes even vs calling stations
+            else:
+                threeBet_freq = 0.20 * min(avg_bluff_mult, 2.5)  # Much higher 3-bet frequency
+            
+            if random.random() < threeBet_freq:
+                threeBet_size = int(min(to_call * 3.5, our_chips))  # Bigger 3-bets
+                return {"action": "raise", "amount": threeBet_size}
+        
+        # ALWAYS RAISE with premium hands (JJ+, AK)
+        if strength >= 0.80:
+            print(f"[DEBUG] decide: STRONG HAND (strength={strength}), to_call={to_call}, our_chips={our_chips}")
             if to_call == 0:
-                size_mult = 1.4 if num_players >= 6 else 1.8
-                raise_amount = max(pot * size_mult, pot + 50)
+                if calling_station_count > 0:
+                    size_mult = 3.5 if num_players >= 6 else 4.0
+                else:
+                    size_mult = 3.0 if num_players >= 6 else 3.5
+                raise_amount = int(max(pot * size_mult, pot + 80))
+                print(f"[DEBUG] decide: RAISING (to_call=0), amount={min(raise_amount, our_chips)}")
                 return {"action": "raise", "amount": min(raise_amount, our_chips)}
-            elif to_call < our_chips * 0.3:
-                size_mult = 3.5 if num_players >= 6 else 4.5
-                raise_amount = to_call * size_mult + pot * 0.8
+            elif to_call < our_chips * 0.5:
+                size_mult = 5.0 if num_players >= 6 else 6.0
+                raise_amount = int(to_call * size_mult + pot * 1.5)
+                print(f"[DEBUG] decide: RAISING (to_call < 50%), amount={min(raise_amount, our_chips)}")
                 return {"action": "raise", "amount": min(raise_amount, our_chips)}
             else:
-                if strength >= 0.95:
+                if strength >= 0.92:
+                    print(f"[DEBUG] decide: ALL-IN (strength >= 0.92)")
                     return {"action": "raise", "amount": our_chips}
                 else:
+                    print(f"[DEBUG] decide: CALLING (to_call >= 50% of stack)")
                     return {"action": "call"}
         
-        elif strength >= 0.75:
+        # More aggressive with good hands (99, AQ, KQ, etc.)
+        elif strength >= 0.65:
             if to_call == 0:
-                raise_amount = pot * 1.3 + 35
+                raise_amount = int(pot * 2.5 + 60)
+                print(f"[DEBUG] decide: GOOD HAND raising, amount={min(raise_amount, our_chips)}")
                 return {"action": "raise", "amount": min(raise_amount, our_chips)}
-            elif to_call < our_chips * 0.2:
-                if position in ["late", "middle"] and to_call < pot:
-                    raise_amount = to_call * 3.5 + pot * 0.75
+            elif to_call < our_chips * 0.35:  # Call bigger bets with good hands
+                if position in ["late", "middle"]:
+                    raise_amount = int(to_call * 5.0 + pot * 1.5)
+                    print(f"[DEBUG] decide: GOOD HAND re-raising from position")
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 else:
-                    return {"action": "call"}
-            elif to_call < our_chips * 0.35 and position in ["late", "middle"]:
+                    raise_amount = int(to_call * 3.5 + pot * 0.8)
+                    return {"action": "raise", "amount": min(raise_amount, our_chips)}
+            elif to_call < our_chips * 0.55:  # Call up to 55% of stack with good hands
                 return {"action": "call"}
             else:
                 return {"action": "fold"}
         
-        elif strength >= 0.62 if num_players >= 6 else 0.58:
+        elif strength >= 0.55 if num_players >= 6 else 0.50:
             if to_call == 0:
                 if position == "late":
-                    size_mult = 0.8 if num_players >= 6 else 1.0
-                    raise_amount = pot * size_mult + 20
+                    size_mult = 1.8 if num_players >= 6 else 2.5
+                    raise_amount = int(pot * size_mult + 50)
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
-                elif position == "middle" and num_players <= 5:
-                    raise_amount = pot * 0.7 + 15
+                elif position == "middle":
+                    raise_amount = int(pot * 1.5 + 40)
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 else:
-                    return {"action": "check"}
-            elif to_call < pot * 0.4:
+                    raise_amount = int(pot * 1.0 + 30)
+                    return {"action": "raise", "amount": min(raise_amount, our_chips)}
+            elif to_call < pot * 0.8:  # Call bigger bets with medium hands
                 return {"action": "call"}
-            elif to_call < our_chips * 0.12:
+            elif to_call < our_chips * 0.30:  # Call up to 30% of stack
                 return {"action": "call"}
             else:
                 return {"action": "fold"}
         
-        elif strength >= 0.40:
+        elif strength >= 0.38:
             if to_call == 0:
-                if position == "late" and num_players <= 5:
-                    raise_amount = pot * 1.5 + 25
+                if position == "late":
+                    raise_amount = int(pot * 2.0 + 35)
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
-                elif position == "middle" and num_players <= 3:
-                    raise_amount = pot * 1.0 + 15
+                elif position == "middle" and num_players <= 5:
+                    raise_amount = int(pot * 1.5 + 25)
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 else:
                     return {"action": "check"}
-            elif to_call > 0 and to_call < pot * 0.5 and num_players >= 3 and position == "late":
-                if strength >= 0.55 and random.random() < 0.35:
-                    raise_amount = to_call * 4.5 + pot * 0.4
+            elif to_call > 0 and to_call < pot * 0.7 and num_players >= 3 and position == "late":
+                if strength >= 0.48 and random.random() < 0.45:
+                    raise_amount = int(to_call * 5.0 + pot * 0.6)
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 else:
                     return {"action": "call"}
+            # Call more against calling stations
+            elif calling_station_count > 0 and to_call < pot * 0.5:
+                return {"action": "call"}
             elif to_call < pot * 0.3 and num_players >= 3:
                 return {"action": "call"}
             else:
                 return {"action": "fold"}
         
         else:
-            # Hands below 0.40 strength should mostly fold/check
+            # Weak hands: mostly fold or check
             if to_call == 0:
-                # Only steal blinds from late position in 3-player or less with decent strength
                 if position == "late" and num_players <= 3 and strength >= 0.30:
                     if pot <= 20 and random.random() < 0.35:
-                        raise_amount = pot * 1.0 + 12
-                        import logging
-                        logging.info(f"Blind steal from late position (strength={strength:.2f})")
+                        raise_amount = int(pot * 1.0 + 12)
                         return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 return {"action": "check"}
             else:
@@ -295,20 +370,25 @@ class DecisionEngine:
             cbet_chance = random.random()
             tight_opponent_count = sum(1 for op in opponent_profiles 
                                       if op.get('vpip', 0.3) < 0.20) if opponent_profiles else 0
-            cbet_frequency = 0.75 if tight_opponent_count > 0 else 0.65
+            # Don't cbet against calling stations without a real hand
+            calling_station_count = sum(1 for op in opponent_profiles 
+                                       if op.get('vpip', 0.3) > 0.60 and op.get('aggression', 1.0) < 1.5) if opponent_profiles else 0
+            
+            if calling_station_count > 0 and strength < 0.50:
+                cbet_frequency = 0.30  # Rarely bluff
+            elif tight_opponent_count > 0:
+                cbet_frequency = 0.75
+            else:
+                cbet_frequency = 0.65
             
             if cbet_chance < cbet_frequency:
-                cbet_size = int(pot * random.uniform(0.5, 0.7))
-                print(f"🎯 C-BET: Firing on flop | Was preflop raiser | Bet ${cbet_size} ({cbet_size/pot*100:.0f}% pot) | Tight opps: {tight_opponent_count}")
+                # Bigger c-bets: 0.8-1.2x pot (was 0.5-0.7x)
+                cbet_size = int(pot * random.uniform(0.8, 1.2))
                 return {"action": "raise", "amount": min(cbet_size, our_chips)}
         
         should_commit = should_commit_based_on_spr(spr, strength, hand_type)
         
         spr_strategy = get_spr_strategy(spr, hand_type)
-        
-        import logging
-        logging.info(f"SPR Analysis: spr={spr:.1f}, commitment={spr_strategy['commitment']}, advice={spr_strategy['advice']}")
-        
         board_texture = self.analyze_board_texture(hand_strength.get('community_cards', []))
         blocker_value = 0.0
         if 'our_cards' in hand_strength:
@@ -320,9 +400,6 @@ class DecisionEngine:
         if num_players >= 6:
             draw_weight = 0.2
         effective_strength = strength + draw_potential * draw_weight + blocker_value
-        
-        # Removed trapping logic - just bet strong hands for value
-        # Trapping loses money in 8-player poker
         
         if strength >= 0.75:
             if to_call == 0:
@@ -347,7 +424,7 @@ class DecisionEngine:
                 return {"action": "raise", "amount": min(max(bet_size, 5), our_chips)}
             elif to_call < pot * 1.0:
                 if should_commit or spr < 3:
-                    raise_amount = to_call * 3.5 + pot * 0.8
+                    raise_amount = int(to_call * 3.5 + pot * 0.8)
                     return {"action": "raise", "amount": min(raise_amount, our_chips)}
                 else:
                     return {"action": "call"}
@@ -367,6 +444,13 @@ class DecisionEngine:
                 bet_size = int(pot * base_bet_pct)
                 
                 if opponent_profiles:
+                    # Detect calling stations
+                    calling_station_count = sum(1 for op in opponent_profiles 
+                                               if op.get('vpip', 0.3) > 0.60 and op.get('aggression', 1.0) < 1.5)
+                    # Bet more against calling stations
+                    if calling_station_count > 0:
+                        bet_size = int(bet_size * 1.20)
+                    
                     fish_count = sum(1 for op in opponent_profiles if op.get('type') == 'Fish')
                     if fish_count > 0:
                         bet_size = int(bet_size * 1.10)
@@ -394,11 +478,11 @@ class DecisionEngine:
                 tight_count = sum(1 for op in opponent_profiles 
                                  if op.get('vpip', 0.3) < 0.20) if opponent_profiles else 0
                 
-                bluff_chance = self.bluff_frequency + (tight_count * 0.08)
+                bet_chance = 0.55 + (tight_count * 0.10)
                 
-                if random.random() < bluff_chance or num_players <= 2:
-                    bluff_size_pct = random.uniform(0.35, 0.45)
-                    bet_size = int(pot * bluff_size_pct)
+                if random.random() < bet_chance:
+                    bet_size_pct = random.uniform(0.40, 0.55) if strength >= 0.50 else random.uniform(0.35, 0.45)
+                    bet_size = int(pot * bet_size_pct)
                     return {"action": "raise", "amount": min(max(bet_size, 5), our_chips)}
                 else:
                     return {"action": "check"}
@@ -406,9 +490,11 @@ class DecisionEngine:
                 return {"action": "call"}
             elif phase == "RIVER" and strength >= 0.45 and to_call <= pot * 1.0:
                 if opponent_profiles:
-                    lag_count = sum(1 for op in opponent_profiles if op.get('type') in ['LAG', 'maniac'])
-                    loose_count = sum(1 for op in opponent_profiles if op.get('vpip', 0.3) > 0.40)
-                    if (lag_count > 0 or loose_count > 0) and to_call <= pot * 1.5 and strength >= 0.40:
+                    avg_call_mult = sum([op.get('exploits', {}).get('call_mult', 1.0) for op in opponent_profiles]) / len(opponent_profiles)
+                    max_call = pot * (1.0 * avg_call_mult)
+                    min_strength = 0.45 - (0.10 * (avg_call_mult - 1.0))
+                    
+                    if to_call <= max_call and strength >= min_strength:
                         return {"action": "call"}
                 return {"action": "fold"}
             else:
@@ -417,19 +503,15 @@ class DecisionEngine:
         elif effective_strength >= 0.35:
             if draw_potential >= 0.25:
                 if to_call == 0:
-                    if num_players <= 3:
-                        bet_size = pot * (0.5 + self.bluff_frequency * 0.5)
+                    if num_players <= 4:
+                        bet_size = int(pot * random.uniform(0.50, 0.65))
                         return {"action": "raise", "amount": min(bet_size, our_chips)}
                     else:
                         return {"action": "check"}
-                elif pot_odds < draw_potential * 0.8:
+                elif pot_odds < draw_potential * 0.9:
                     return {"action": "call"}
-                elif draw_potential >= 0.35 and phase != "RIVER":
-                    implied_odds = (pot + min(our_chips, pot * 1.5)) / max(to_call, 1)
-                    if implied_odds >= 3.0:
-                        return {"action": "call"}
-                    else:
-                        return {"action": "fold"}
+                elif draw_potential >= 0.30 and phase != "RIVER" and to_call < pot:
+                    return {"action": "call"}
                 else:
                     return {"action": "fold"}
             else:

@@ -54,8 +54,8 @@ class SmartBot:
         if len(cards) < 2:
             return "FOLD", 0
         
-        our_cards = [(c["rank"], c["suit"][0]) for c in cards]
-        community_cards = [(c["rank"], c["suit"][0]) for c in board]
+        our_cards = [f"{c['rank']}{c['suit'][0]}" for c in cards]
+        community_cards = [f"{c['rank']}{c['suit'][0]}" for c in board]
         
         converted_players = []
         for i, p in enumerate(players):
@@ -79,25 +79,60 @@ class SmartBot:
         if not our_player:
             return "FOLD", 0
         
-        opponent_profiles = []
-        for p in converted_players:
-            pid = p["id"]
-            prof = self.opponent_tracker.get_player_profile(pid)
-            if prof:
-                opponent_profiles.append(prof)
+        # Calculate hand strength
+        hand_strength = self.hand_evaluator.evaluate_hand(our_cards, community_cards)
+        
+        # Determine position (relative to button)
+        num_active = len([p for p in converted_players if not p["folded"]])
+        dealer_pos = table.get("dealerIndex", 0)
+        
+        if num_active <= 2:
+            position = "heads-up"
+        else:
+            # Calculate seats to act after us
+            seats_after = 0
+            for i in range(len(players)):
+                if players[i] and not players[i].get("folded", False):
+                    relative_pos = (i - dealer_pos) % len(players)
+                    my_relative_pos = (my_seat - dealer_pos) % len(players)
+                    if relative_pos > my_relative_pos:
+                        seats_after += 1
+            
+            # Position based on how many act after us
+            if seats_after >= num_active * 0.6:
+                position = "early"
+            elif seats_after >= num_active * 0.3:
+                position = "middle"
+            else:
+                position = "late"
+        
+        # Get opponent profiles
+        state_dict = {"phase": phase, "pot": pot, "currentPlayer": game_view.get("currentPlayer")}
+        self.opponent_tracker.observe_state(state_dict, converted_players)
+        all_profiles = self.opponent_tracker.get_opponent_profiles(converted_players)
+        opponent_profiles = [p for p in all_profiles if p["id"] != our_player["id"]]
+        
+        # Calculate to_call
+        our_bet = self_player.get("bet", 0)
+        to_call = max(0, current_bet - our_bet)
         
         all_chip_stacks = [p["chips"] for p in converted_players]
         
-        decision = self.decision_engine.make_decision(
-            our_cards,
-            community_cards,
-            pot,
-            current_bet,
-            our_player,
-            converted_players,
-            opponent_profiles,
-            all_chip_stacks,
-            phase
+        decision = self.decision_engine.decide(
+            hand_cards=our_cards,
+            community_cards=community_cards,
+            hand_strength=hand_strength,
+            phase=phase,
+            pot=pot,
+            to_call=to_call,
+            our_chips=our_player["chips"],
+            position=position,
+            num_players=num_active,
+            opponent_profiles=opponent_profiles,
+            current_bet=current_bet,
+            all_chip_stacks=all_chip_stacks,
+            small_blind=5,
+            big_blind=10
         )
         
         action = decision.get("action", "fold").upper()
@@ -115,6 +150,14 @@ class SmartBot:
         
         if action != "RAISE":
             amount = 0
+        else:
+            # Convert to integer and validate raise amount
+            amount = int(amount)
+            min_raise = max(10, current_bet * 2)  # At least big blind or 2x current bet
+            if amount < min_raise:
+                amount = min_raise
+            if amount > our_player["chips"]:
+                amount = our_player["chips"]
         
         return action, amount
 
@@ -158,9 +201,33 @@ class PlayerClient:
             if p and p.get("id") == self.player_id:
                 my_seat = i
                 break
+        
+        # Show game status
+        if phase not in ("WAITING",):
+            pot = state.get("pot", 0)
+            print(f"\n--- Hand #{state.get('handNumber', '?')} | {phase} | Pot: ${pot} ---")
+            for i, p in enumerate(players):
+                if p:
+                    mark = " [YOU]" if i == my_seat else ""
+                    status = " (folded)" if p.get("folded") else ""
+                    print(f"  {p['id']}: ${p['chips']}{status}{mark}")
+            print()
 
         with self.lock:
             self.my_seat = my_seat
+        
+        # Track opponent actions for all visible plays
+        if self.bot and phase not in ("WAITING",):
+            converted_players = []
+            for i, p in enumerate(players):
+                if p:
+                    converted_players.append({
+                        "id": p.get("id", f"Player{i}"),
+                        "chips": p.get("chips", 0),
+                        "bet": p.get("bet", 0),
+                        "folded": p.get("folded", False),
+                    })
+            self.bot.opponent_tracker.observe_state(state, converted_players)
 
         if (self.bot and my_seat is not None and 
             to_act_idx == my_seat and 
@@ -177,8 +244,16 @@ class PlayerClient:
                 action, amount = self.bot.decide_action(game_view)
                 print(f"[{self.player_id}] Action: {action} {amount}")
                 self.send_action(action, amount)
+                
+                # Track our own action
+                pot = state.get("pot", 0)
+                self.bot.opponent_tracker.record_action(
+                    self.player_id, action.lower(), amount, phase, pot
+                )
             except Exception as e:
                 print(f"[{self.player_id}] Bot error:", e)
+                import traceback
+                traceback.print_exc()
                 self.send_action("FOLD", 0)
 
     def send_action(self, action: str, amount: int = 0):

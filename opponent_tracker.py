@@ -121,6 +121,8 @@ class OpponentTracker:
             player_id = player.get("id")
             stats = self.player_stats[player_id]
             
+            exploits = self.get_exploit_adjustments(player_id)
+            
             profile = {
                 "id": player_id,
                 "player_type": self.classify_player(stats),
@@ -131,6 +133,7 @@ class OpponentTracker:
                 "chips": player.get("chips", 0),
                 "is_short_stack": player.get("chips", 0) < 500,
                 "is_big_stack": player.get("chips", 0) > 2000,
+                "exploits": exploits
             }
             
             profiles.append(profile)
@@ -198,6 +201,44 @@ class OpponentTracker:
             return 0.5
         
         return total_folds / total_actions
+    
+    def get_exploit_adjustments(self, opponent_id: str) -> Dict:
+        stats = self.player_stats[opponent_id]
+        hands = stats["hands_played"]
+        
+        if hands < 3:
+            return {"aggression_mult": 1.0, "bluff_mult": 1.0, "call_mult": 1.0}
+        
+        vpip = self.calculate_vpip(stats)
+        aggression = self.calculate_aggression_factor(stats)
+        
+        aggression_mult = 1.0
+        bluff_mult = 1.0
+        call_mult = 1.0
+        
+        if vpip > 0.60:
+            aggression_mult = 1.3 + (vpip - 0.60) * 2.0
+            bluff_mult = 0.3
+            call_mult = 1.2 + (vpip - 0.60) * 1.5
+        elif vpip < 0.25:
+            aggression_mult = 0.8
+            bluff_mult = 1.5 + (0.25 - vpip) * 2.0
+            call_mult = 0.7
+        
+        if aggression > 3.0:
+            call_mult *= 1.2
+            bluff_mult *= 0.7
+        elif aggression < 0.5:
+            aggression_mult *= 1.3
+            bluff_mult *= 1.4
+        
+        return {
+            "aggression_mult": min(aggression_mult, 2.0),
+            "bluff_mult": min(bluff_mult, 2.5),
+            "call_mult": min(call_mult, 1.8),
+            "vpip": vpip,
+            "aggression": aggression
+        }
     
     def get_player_tendency(self, player_id: str) -> Dict:
         stats = self.player_stats[player_id]

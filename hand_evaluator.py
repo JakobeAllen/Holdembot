@@ -29,27 +29,28 @@ class HandEvaluator:
     }
     
     EARLY_POSITION_RANGE = {
-        'AA', 'KK', 'QQ', 'JJ', 'TT', '99', '88', '77', '66', '55',  # All pocket pairs 55+
-        'AKs', 'AKo', 'AQs', 'AQo', 'AJs', 'AJo',  # Premium aces
-        'KQs', 'KQo'  # Strong kings
+        'AA', 'KK', 'QQ', 'JJ', 'TT', '99', '88', '77', '66', '55', '44', '33', '22',
+        'AKs', 'AKo', 'AQs', 'AQo', 'AJs', 'AJo', 'ATs', 'ATo', 'A9s', 'A9o', 'A8s', 'A7s', 'A6s', 'A5s', 'A4s', 'A3s', 'A2s',
+        'KQs', 'KQo', 'KJs', 'KJo', 'KTs', 'KTo', 'K9s', 'K9o',
+        'QJs', 'QJo', 'QTs', 'QTo', 'Q9s',
+        'JTs', 'JTo', 'J9s', 'J9o',
+        'T9s', 'T9o', '98s', '87s', '76s', '65s'
     }
     
     MIDDLE_POSITION_RANGE = EARLY_POSITION_RANGE | {
-        '44', '33', '22',  # Small pairs for set mining
-        'ATs', 'A9s',  # More suited aces
-        'KJs', 'KTs', 'KJo',  # More kings
-        'QJs', 'QTs',  # Strong queens
-        'JTs'  # Suited connectors
+        'A8o', 'A7o', 'A6o', 'A5o',
+        'K8s', 'K7s', 'K8o',
+        'Q8s', 'Q9o', 'Q8o',
+        'J8s', 'J8o', 'J7s',
+        'T8s', 'T8o', '97s', '86s', '75s', '64s', '54s', '43s'
     }
     
     LATE_POSITION_RANGE = MIDDLE_POSITION_RANGE | {
-        '66', '55', '44', '33', '22',
-        'A8s', 'A7s', 'A6s', 'A5s', 'A4s', 'A3s', 'A2s',
-        'ATo', 'A9o', 'A8o',
-        'K9s', 'K8s', 'K7s', 'Q9s', 'J9s', 'T9s',
-        'QJo', 'JTo', 'T9o',
-        '98s', '87s', '76s', '65s', '54s',
-        'KTo', 'QTo'
+        'A4o', 'A3o', 'A2o',
+        'K6s', 'K5s', 'K7o', 'K6o',
+        'Q7s', 'Q7o', 'Q6s',
+        'J7o', 'J6s',
+        'T7s', '96s', '85s', '74s', '63s', '53s', '42s'
     }
     
     SMALL_BLIND_DEFENSE = MIDDLE_POSITION_RANGE
@@ -142,26 +143,29 @@ class HandEvaluator:
         if hand_notation == "unknown":
             return False
         
-        # Determine position range
-        if position == 0:  # Early position (first to act)
+        # Determine position range - MUCH looser when facing raises in tournaments
+        if position == 0:
             if facing_raise:
-                # Defend with top 10% when facing raise
+                # Early position facing raise: Play wide range for aggression
                 playable_range = {h for h in self.EARLY_POSITION_RANGE 
-                                 if h in ['AA', 'KK', 'QQ', 'JJ', 'AKs', 'AKo', 'AQs']}
+                                 if h in ['AA', 'KK', 'QQ', 'JJ', 'TT', '99', '88', '77', '66', '55',
+                                          'AKs', 'AKo', 'AQs', 'AQo', 'AJs', 'AJo', 'ATs', 'A9s', 'A9o', 'A8s', 'A7s', 'A6s', 'A5s', 'A4s',
+                                          'KQs', 'KQo', 'KJs', 'KJo', 'KTs', 'K9s', 'K9o',
+                                          'QJs', 'QJo', 'QTs', 'Q9s', 'JTs', 'J9o', 'T9o']}
             else:
                 playable_range = self.EARLY_POSITION_RANGE
                 
-        elif position == 1:  # Middle position
+        elif position == 1:
             if facing_raise:
-                # Defend with top 15%
-                playable_range = self.EARLY_POSITION_RANGE | {'88', 'AJo', 'ATs'}
+                playable_range = self.EARLY_POSITION_RANGE | {'88', '77', '66', '55', '44', 'AJo', 'ATs', 'A9s', 'A9o', 'A8s', 'A7s', 'A6s', 'A5s',
+                                                               'KJs', 'KJo', 'KTs', 'K9s', 'K8o', 'QJs', 'QTs', 'Q9s', 'JTs', 'J9s', 'J8o', 'T9s', '98s', '87s', '76s', '65s'}
             else:
                 playable_range = self.MIDDLE_POSITION_RANGE
                 
-        else:  # Late position (button)
+        else:
             if facing_raise:
-                # Defend with top 22%
-                playable_range = self.MIDDLE_POSITION_RANGE | {'66', '55', 'A9o', 'K9s'}
+                playable_range = self.MIDDLE_POSITION_RANGE | {'66', '55', '44', '33', '22', 'A9o', 'A8o', 'A7o', 'A6o', 'A5o', 'A9s', 'A8s', 'A7s', 'A6s', 'A5s', 'A4s', 'A3s', 'A2s',
+                                                                'KJo', 'KTo', 'K9o', 'KTs', 'K9s', 'K8s', 'QTo', 'Q9o', 'QTs', 'Q9s', 'Q8s', 'JTs', 'J9s', 'J8s', 'T9s', 'T8s', '98s', '87s', '76s', '65s', '54s'}
             else:
                 playable_range = self.LATE_POSITION_RANGE
         

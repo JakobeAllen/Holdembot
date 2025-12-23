@@ -67,18 +67,45 @@ class PokerTestServer:
     async def simulate_game(self, websocket, client_id, player_name):
         player_chips = self.starting_chips
         opponent_chips = [self.starting_chips] * 7
+        hands_played = 0
+        hands_won = 0
+        showdowns_reached = 0
+        showdowns_won = 0
+        peak_chips = self.starting_chips
+        lowest_chips = self.starting_chips
+        total_bets = 0
+        total_raises = 0
+        total_calls = 0
+        total_folds = 0
+        preflop_folds = 0
+        largest_pot_won = 0
+        largest_pot_lost = 0
         
         for hand_num in range(1, 1001):
+            hands_played += 1
             print(f"\nHand #{hand_num}")
             print(f"\n🃏 Starting hand #{hand_num}")
             
+            peak_chips = max(peak_chips, player_chips)
+            lowest_chips = min(lowest_chips, player_chips)
+            
+            # Check if player is eliminated
             if player_chips < 10:
-                print(f"❌ {player_name} has {player_chips} chips (below 10) - disconnecting")
+                self._print_final_stats(player_name, hands_played, hands_won, showdowns_reached, 
+                                       showdowns_won, player_chips, peak_chips, lowest_chips,
+                                       total_bets, total_raises, total_calls, total_folds, 
+                                       preflop_folds, largest_pot_won, largest_pot_lost, 
+                                       eliminated=True, opponent_chips=opponent_chips)
                 break
             
+            # Check for tournament win
             active_opponents = [i for i, chips in enumerate(opponent_chips) if chips >= 10]
             if len(active_opponents) == 0:
-                print(f"🏆 {player_name} WINS THE TOURNAMENT!")
+                self._print_final_stats(player_name, hands_played, hands_won, showdowns_reached,
+                                       showdowns_won, player_chips, peak_chips, lowest_chips,
+                                       total_bets, total_raises, total_calls, total_folds,
+                                       preflop_folds, largest_pot_won, largest_pot_lost,
+                                       eliminated=False, opponent_chips=opponent_chips)
                 break
             
             hole_cards = self.deal_cards(2, strong=False)
@@ -123,24 +150,37 @@ class PokerTestServer:
                 action_msg = await asyncio.wait_for(websocket.recv(), timeout=10.0)
                 action = json.loads(action_msg)
                 print(f"🤖 Bot preflop action: {action}")
+                
+                print(f"💰 Current chips:")
+                print(f"   {player_name}=${player_chips}")
+                for i in range(7):
+                    print(f"   Opponent{i+1}=${opponent_chips[i]}")
+                
                 bot_action = action.get('action', 'fold')
                 bot_amount = action.get('amount', 0)
                 
                 if bot_action == 'fold':
                     print("Bot folded, opponents win pot")
+                    total_folds += 1
+                    preflop_folds += 1
                     share = pot // len(active_opponents)
                     for i in active_opponents:
                         opponent_chips[i] += share
+                    if pot > largest_pot_lost:
+                        largest_pot_lost = pot
                     continue
                 elif bot_action == 'call':
                     call_amount = big_blind
                     player_chips -= call_amount
                     pot += call_amount
+                    total_calls += 1
                     print(f"Bot calls ${call_amount}, pot now ${pot}")
                 elif bot_action == 'raise':
                     raise_amount = int(bot_amount)
                     player_chips -= raise_amount
                     pot += raise_amount
+                    total_raises += 1
+                    total_bets += 1
                     print(f"Bot raises to ${raise_amount}, pot now ${pot}")
             except asyncio.TimeoutError:
                 print("⏱️ Bot timeout - defaulting to fold")
@@ -262,7 +302,20 @@ class PokerTestServer:
             try:
                 action_msg = await asyncio.wait_for(websocket.recv(), timeout=10.0)
                 action = json.loads(action_msg)
+                bot_action = action.get('action', 'fold')
+                if bot_action == 'fold':
+                    total_folds += 1
+                elif bot_action == 'call':
+                    total_calls += 1
+                elif bot_action == 'raise':
+                    total_raises += 1
+                    total_bets += 1
                 print(f"🤖 Bot flop action: {action}")
+                
+                print(f"💰 Current chips:")
+                print(f"   {player_name}=${player_chips}")
+                for i in range(7):
+                    print(f"   Opponent{i+1}=${opponent_chips[i]}")
             except asyncio.TimeoutError:
                 print("⏱️ Bot took too long")
             
@@ -302,7 +355,20 @@ class PokerTestServer:
             try:
                 action_msg = await asyncio.wait_for(websocket.recv(), timeout=10.0)
                 action = json.loads(action_msg)
+                bot_action = action.get('action', 'fold')
+                if bot_action == 'fold':
+                    total_folds += 1
+                elif bot_action == 'call':
+                    total_calls += 1
+                elif bot_action == 'raise':
+                    total_raises += 1
+                    total_bets += 1
                 print(f"🤖 Bot turn action: {action}")
+                
+                print(f"💰 Current chips:")
+                print(f"   {player_name}=${player_chips}")
+                for i in range(7):
+                    print(f"   Opponent{i+1}=${opponent_chips[i]}")
             except asyncio.TimeoutError:
                 print("⏱️ Bot took too long")
             
@@ -342,7 +408,20 @@ class PokerTestServer:
             try:
                 action_msg = await asyncio.wait_for(websocket.recv(), timeout=10.0)
                 action = json.loads(action_msg)
+                bot_action = action.get('action', 'fold')
+                if bot_action == 'fold':
+                    total_folds += 1
+                elif bot_action == 'call':
+                    total_calls += 1
+                elif bot_action == 'raise':
+                    total_raises += 1
+                    total_bets += 1
                 print(f"🤖 Bot river action: {action}")
+                
+                print(f"💰 Current chips:")
+                print(f"   {player_name}=${player_chips}")
+                for i in range(7):
+                    print(f"   Opponent{i+1}=${opponent_chips[i]}")
             except asyncio.TimeoutError:
                 print("⏱️ Bot took too long")
             
@@ -363,6 +442,8 @@ class PokerTestServer:
                     active_players.append((f'Opponent{i+1}', opponent_cards[i], opp_strength['strength']))
                     print(f"🃏 Opponent{i+1} cards: {opponent_cards[i]} - Strength: {opp_strength['strength']:.3f} ({opp_strength['hand_type']})")
             
+            showdowns_reached += 1
+            
             if active_players:
                 winner_name, winner_cards, winner_strength = max(active_players, key=lambda x: x[2])
                 winner_hand_info = evaluator.evaluate_hand(winner_cards, final_board)
@@ -370,15 +451,25 @@ class PokerTestServer:
                 
                 if winner_name == player_name:
                     player_chips += pot
+                    hands_won += 1
+                    showdowns_won += 1
+                    if pot > largest_pot_won:
+                        largest_pot_won = pot
                 else:
                     for i in range(7):
                         if winner_name == f'Opponent{i+1}':
                             opponent_chips[i] += pot
                             break
+                    if pot > largest_pot_lost:
+                        largest_pot_lost = pot
             else:
                 winner_name = player_name
                 winner_hand_info = {'hand_type': 'Default Win'}
                 player_chips += pot
+                hands_won += 1
+                showdowns_won += 1
+                if pot > largest_pot_won:
+                    largest_pot_won = pot
             
             opponent_types_dict = {player_name: 'Bot'}
             for i in range(7):
@@ -398,10 +489,93 @@ class PokerTestServer:
             chip_status = f"{player_name}={player_chips}"
             for i in range(7):
                 chip_status += f", Opp{i+1}={opponent_chips[i]}"
-            print(f"💰 Chip counts: {chip_status}\n")
+            print(f"💰 Chip counts: {chip_status}")
+            
+            # Show tournament standings
+            all_stacks = [(player_name, player_chips)] + [(f"Opponent{i+1}", opponent_chips[i]) for i in range(7)]
+            all_stacks.sort(key=lambda x: x[1], reverse=True)
+            print(f"\n📊 Tournament Standings:")
+            for rank, (name, chips) in enumerate(all_stacks, 1):
+                status = "💀" if chips < 10 else ""
+                print(f"   {rank}. {name}: ${chips} {status}")
+            
+            players_remaining = sum(1 for _, chips in all_stacks if chips >= 10)
+            print(f"\n👥 Players Remaining: {players_remaining}/8")
+            print(f"")
             # await asyncio.sleep(1)  # Removed for speed
         
         print(f"\n🎉 Test session complete for {player_name}")
+    
+    def _print_final_stats(self, player_name, hands_played, hands_won, showdowns_reached, 
+                          showdowns_won, final_chips, peak_chips, lowest_chips,
+                          total_bets, total_raises, total_calls, total_folds,
+                          preflop_folds, largest_pot_won, largest_pot_lost,
+                          eliminated=False, opponent_chips=None):
+        
+        print(f"\n{'='*60}")
+        if eliminated:
+            print(f"❌ {player_name} ELIMINATED")
+            if opponent_chips:
+                active_opps = [i for i, chips in enumerate(opponent_chips) if chips >= 10]
+                if active_opps:
+                    winner_idx = max(active_opps, key=lambda i: opponent_chips[i])
+                    print(f"🏆 Tournament Winner: Opponent{winner_idx+1} (${opponent_chips[winner_idx]})")
+        else:
+            print(f"🏆 {player_name} WINS THE TOURNAMENT! 🏆")
+            print(f"🎉 GAME WON - All opponents eliminated!")
+        print(f"{'='*60}")
+        
+        print(f"\n{'='*60}")
+        print(f"📊 FINAL SESSION STATISTICS")
+        print(f"{'='*60}\n")
+        
+        win_rate = (hands_won / hands_played * 100) if hands_played > 0 else 0
+        showdown_win_rate = (showdowns_won / showdowns_reached * 100) if showdowns_reached > 0 else 0
+        
+        print(f"🎴 Hand Statistics:")
+        print(f"   Total Hands Played: {hands_played}")
+        print(f"   Hands Won: {hands_won} ({win_rate:.1f}%)")
+        print(f"   Showdowns Reached: {showdowns_reached}")
+        print(f"   Showdowns Won: {showdowns_won} ({showdown_win_rate:.1f}%)")
+        
+        net_change = final_chips - self.starting_chips
+        net_percent = (net_change / self.starting_chips * 100)
+        avg_per_hand = net_change / hands_played if hands_played > 0 else 0
+        
+        print(f"\n💰 Chip Performance:")
+        print(f"   Starting Chips: ${self.starting_chips}")
+        print(f"   Final Chips: ${final_chips}")
+        print(f"   Net Change: ${net_change:+d} ({net_percent:+.1f}%)")
+        print(f"   Peak Chips: ${peak_chips}")
+        print(f"   Lowest Chips: ${lowest_chips}")
+        print(f"   Avg Per Hand: ${avg_per_hand:.2f}")
+        print(f"   Largest Pot Won: ${largest_pot_won}")
+        print(f"   Largest Pot Lost: ${largest_pot_lost}")
+        
+        total_actions = total_bets + total_raises + total_calls + total_folds
+        bet_raise_pct = ((total_bets + total_raises) / total_actions * 100) if total_actions > 0 else 0
+        call_pct = (total_calls / total_actions * 100) if total_actions > 0 else 0
+        fold_pct = (total_folds / total_actions * 100) if total_actions > 0 else 0
+        aggression = ((total_bets + total_raises) / total_calls) if total_calls > 0 else 0
+        
+        print(f"\n🎯 Playing Style:")
+        print(f"   Total Actions: {total_actions}")
+        print(f"   Bets/Raises: {total_bets + total_raises} ({bet_raise_pct:.1f}%)")
+        print(f"   Calls: {total_calls} ({call_pct:.1f}%)")
+        print(f"   Folds: {total_folds} ({fold_pct:.1f}%)")
+        print(f"   - Preflop Folds: {preflop_folds}")
+        print(f"   - Postflop Folds: {total_folds - preflop_folds}")
+        print(f"   Aggression Factor: {aggression:.2f}")
+        
+        if opponent_chips:
+            print(f"\n📊 Final Chip Counts:")
+            all_stacks = [(player_name, final_chips)] + [(f"Opponent{i+1}", opponent_chips[i]) for i in range(7)]
+            all_stacks.sort(key=lambda x: x[1], reverse=True)
+            for rank, (name, chips) in enumerate(all_stacks, 1):
+                status = "💀" if chips < 10 else ("🏆" if rank == 1 else "")
+                print(f"   {rank}. {name}: ${chips} {status}")
+        
+        print(f"\n{'='*60}\n")
 
 async def main():
     import sys
